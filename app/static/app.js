@@ -4,6 +4,7 @@ let selectedColumn = null;
 let experiments = [];
 let selectedLeaderboardModels = [];
 let trainingPollTimer = null;
+let lastCompletedExperimentId = null;
 
 async function api(url, method = "GET", body = null, isForm = false) {
   const options = { method };
@@ -51,6 +52,22 @@ function setTrainingStatus(job) {
   document.getElementById("currentTrainingModel").textContent = job?.current_model || "-";
   document.getElementById("trainingMessage").textContent = job?.message || "-";
   document.getElementById("leaderboardSavedPath").textContent = job?.leaderboard_csv_path || "-";
+}
+
+function applyTrainingConfigToUI(trainingConfig) {
+  if (!trainingConfig) return;
+
+  document.getElementById("taskType").value = trainingConfig.task_type || "classification";
+  document.getElementById("evalMetric").value = trainingConfig.eval_metric || "";
+  document.getElementById("timeLimit").value = trainingConfig.time_limit || 60;
+
+  document.querySelectorAll("#modelsBox input[type='checkbox']").forEach(cb => {
+    cb.checked = (trainingConfig.selected_models || []).includes(cb.value);
+  });
+
+  document.querySelectorAll("#featureBankBox input[type='checkbox']").forEach(cb => {
+    cb.checked = (trainingConfig.selected_feature_bank || []).includes(cb.value);
+  });
 }
 
 function renderPreviewTable(columns, rows) {
@@ -210,11 +227,12 @@ async function refreshState() {
   }
 
   renderPreviewTable(state.columns || [], state.preview || []);
+  applyTrainingConfigToUI(state.training_config || {});
   setTrainingStatus(state.training_job || {});
   await loadExperiments();
 }
 
-async function loadExperiments() {
+async function loadExperiments(preferredExperimentId = null) {
   const data = await api("/api/experiments");
   experiments = data.experiments || [];
 
@@ -225,9 +243,31 @@ async function loadExperiments() {
     `<option value="${exp.experiment_id}">${exp.experiment_id}</option>`
   ).join("");
 
-  if (currentVal && experiments.some(x => x.experiment_id === currentVal)) {
+  if (preferredExperimentId && experiments.some(x => x.experiment_id === preferredExperimentId)) {
+    select.value = preferredExperimentId;
+  } else if (currentVal && experiments.some(x => x.experiment_id === currentVal)) {
     select.value = currentVal;
+  } else if (experiments.length > 0) {
+    // default to the newest experiment (last inserted from backend list)
+    select.value = experiments[experiments.length - 1].experiment_id;
   }
+}
+
+async function loadExperimentIntoAnalysis(experimentId) {
+  if (!experimentId) return;
+
+  const data = await api(`/api/experiments/${experimentId}`);
+  const exp = data.experiment;
+
+  renderLeaderboard(exp.leaderboard || []);
+  document.getElementById("leaderboardSavedPath").textContent = exp.leaderboard_csv_path || "-";
+  document.getElementById("trainingMessage").textContent = `Loaded experiment ${exp.experiment_id}`;
+  document.getElementById("trainingStatus").textContent = "loaded";
+  document.getElementById("currentTrainingModel").textContent = "-";
+
+  selectedLeaderboardModels = [];
+  renderSelectedModels();
+  renderAnalysis([]);
 }
 
 function collectConfigPayload() {
@@ -258,7 +298,15 @@ async function startTrainingPolling() {
       if (job.status === "completed" || job.status === "failed") {
         clearInterval(trainingPollTimer);
         trainingPollTimer = null;
-        await loadExperiments();
+
+        if (job.status === "completed" && job.experiment_id) {
+          lastCompletedExperimentId = job.experiment_id;
+          await loadExperiments(job.experiment_id);
+          await loadExperimentIntoAnalysis(job.experiment_id);
+          setActiveTab("analysisTab");
+        } else {
+          await loadExperiments();
+        }
       }
     } catch (err) {
       clearInterval(trainingPollTimer);
@@ -286,7 +334,62 @@ document.getElementById("loadBtn").addEventListener("click", async () => {
     setTrainingStatus({ status: "idle", current_model: null, message: "Dataset loaded.", leaderboard_csv_path: null });
     selectedLeaderboardModels = [];
     renderSelectedModels();
+    applyTrainingConfigToUI({
+      task_type: "classification",
+      eval_metric: "",
+      selected_models: ["GBM", "RF"],
+      selected_feature_bank: [],
+      time_limit: 60,
+    });
     await loadExperiments();
+    setActiveTab("dataTab");
+  } catch (err) {
+    alert(err.message);
+  }
+});
+
+document.getElementById("loadConfigBtn").addEventListener("click", async () => {
+  try {
+    const file = document.getElementById("configFileInput").files[0];
+    if (!file) {
+      alert("Choose a config file first.");
+      return;
+    }
+
+    const form = new FormData();
+    form.append("file", file);
+
+    const data = await api("/api/load-data-config", "POST", form, true);
+    renderPreviewTable(data.columns, data.preview);
+    applyTrainingConfigToUI(data.training_config || {});
+    setActiveTab("dataTab");
+    alert("Config loaded.");
+  } catch (err) {
+    alert(err.message);
+  }
+});
+
+document.getElementById("saveDataConfigBtn").addEventListener("click", async () => {
+  try {
+    await api("/api/configure", "POST", collectConfigPayload());
+
+    const filename = document.getElementById("configFilename").value || "data_config.json";
+    const data = await api("/api/save-data-config", "POST", { filename });
+    alert(`Data config saved to: ${data.config_path}`);
+  } catch (err) {
+    alert(err.message);
+  }
+});
+
+document.getElementById("computeFeaturesBtn").addEventListener("click", async () => {
+  try {
+    await api("/api/configure", "POST", collectConfigPayload());
+
+    const data = await api("/api/compute-features", "POST", {
+      selected_feature_bank: checkedValues("featureBankBox")
+    });
+
+    renderPreviewTable(data.columns, data.preview);
     setActiveTab("dataTab");
   } catch (err) {
     alert(err.message);
@@ -296,22 +399,7 @@ document.getElementById("loadBtn").addEventListener("click", async () => {
 document.getElementById("saveConfigBtn").addEventListener("click", async () => {
   try {
     await api("/api/configure", "POST", collectConfigPayload());
-    alert("Config saved.");
-  } catch (err) {
-    alert(err.message);
-  }
-});
-
-document.getElementById("updatePreviewBtn").addEventListener("click", async () => {
-  try {
-    await api("/api/configure", "POST", collectConfigPayload());
-
-    const data = await api("/api/update-preview-features", "POST", {
-      selected_feature_bank: checkedValues("featureBankBox")
-    });
-
-    renderPreviewTable(data.columns, data.preview);
-    setActiveTab("dataTab");
+    alert("Modeling config saved.");
   } catch (err) {
     alert(err.message);
   }
@@ -342,18 +430,7 @@ document.getElementById("loadExperimentBtn").addEventListener("click", async () 
       return;
     }
 
-    const data = await api(`/api/experiments/${experimentId}`);
-    const exp = data.experiment;
-
-    renderLeaderboard(exp.leaderboard || []);
-    document.getElementById("leaderboardSavedPath").textContent = exp.leaderboard_csv_path || "-";
-    document.getElementById("trainingMessage").textContent = `Loaded experiment ${exp.experiment_id}`;
-    document.getElementById("trainingStatus").textContent = "loaded";
-    document.getElementById("currentTrainingModel").textContent = "-";
-
-    selectedLeaderboardModels = [];
-    renderSelectedModels();
-    renderAnalysis([]);
+    await loadExperimentIntoAnalysis(experimentId);
     setActiveTab("analysisTab");
   } catch (err) {
     alert(err.message);

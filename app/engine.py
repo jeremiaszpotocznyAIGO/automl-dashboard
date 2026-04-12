@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Literal
+import json
 import threading
 
 import numpy as np
@@ -123,21 +124,25 @@ class RowFeatureBank:
         return [cls.OUTPUT_MAP[s] for s in selected]
 
     @classmethod
-    def compute(
+    def compute_from_base(
         cls,
-        df: pd.DataFrame,
+        base_df: pd.DataFrame,
         selected: List[str],
         exclude_columns: Optional[List[str]] = None,
     ) -> pd.DataFrame:
         selected = cls.validate(selected)
         exclude_columns = set(exclude_columns or [])
 
-        out = df.copy()
+        out = base_df.copy()
 
         numeric_cols = [
             c for c in out.columns
             if c not in exclude_columns and pd.api.types.is_numeric_dtype(out[c])
         ]
+
+        for col in cls.OUTPUT_MAP.values():
+            if col in out.columns:
+                out = out.drop(columns=[col], errors="ignore")
 
         if not selected:
             return out
@@ -173,7 +178,7 @@ class SessionState:
         self._lock = threading.Lock()
 
     def ensure_data(self):
-        if self.df is None:
+        if self.df is None or self.raw_df is None:
             raise ValueError("No dataset loaded.")
 
     def load_dataframe(self, df: pd.DataFrame, source_path: str):
@@ -197,7 +202,7 @@ class SessionState:
 
     def set_target(self, column: str):
         self.ensure_data()
-        if column not in self.df.columns:
+        if column not in self.df.columns and column not in self.raw_df.columns:
             raise ValueError(f"Column not found: {column}")
         self.dataset_state.target_column = column
         if column in self.dataset_state.disabled_columns:
@@ -205,7 +210,7 @@ class SessionState:
 
     def toggle_disabled(self, column: str):
         self.ensure_data()
-        if column not in self.df.columns:
+        if column not in self.df.columns and column not in self.raw_df.columns:
             raise ValueError(f"Column not found: {column}")
         if self.dataset_state.target_column == column:
             raise ValueError("Target column cannot be disabled.")
@@ -214,53 +219,59 @@ class SessionState:
         else:
             self.dataset_state.disabled_columns.append(column)
 
-    def get_active_feature_columns(self) -> List[str]:
-        self.ensure_data()
-        label = self.dataset_state.target_column
-        disabled = set(self.dataset_state.disabled_columns)
-        return [c for c in self.df.columns if c != label and c not in disabled]
-
-    def apply_feature_bank_to_preview(self, selected_features: List[str]):
+    def apply_feature_bank_from_raw(self, selected_features: List[str]):
         self.ensure_data()
 
         selected_features = RowFeatureBank.validate(selected_features)
-        selected_output_columns = set(RowFeatureBank.output_columns_for(selected_features))
-        all_computed_columns = set(self.dataset_state.computed_feature_columns)
+        self.training_config.selected_feature_bank = selected_features
 
         label = self.dataset_state.target_column
         disabled = set(self.dataset_state.disabled_columns)
 
-        base_numeric_candidates = [
-            c for c in self.df.columns
-            if c != label and c not in disabled and c not in all_computed_columns
+        exclude_columns = set(disabled)
+        if label:
+            exclude_columns.add(label)
+
+        recomputed = RowFeatureBank.compute_from_base(
+            self.raw_df,
+            selected=selected_features,
+            exclude_columns=list(exclude_columns),
+        )
+
+        self.df = recomputed.copy()
+        self.dataset_state.computed_feature_columns = RowFeatureBank.output_columns_for(selected_features)
+
+        existing_cols = set(self.df.columns)
+        self.dataset_state.disabled_columns = [
+            c for c in self.dataset_state.disabled_columns
+            if c in existing_cols and c != self.dataset_state.target_column
         ]
 
-        working = self.df.copy()
-
-        if selected_features:
-            temp_df = working[base_numeric_candidates].copy() if base_numeric_candidates else pd.DataFrame(index=working.index)
-            temp_df = RowFeatureBank.compute(temp_df, selected_features, exclude_columns=[])
-            for out_col in RowFeatureBank.output_columns_for(selected_features):
-                working[out_col] = temp_df[out_col] if out_col in temp_df.columns else np.nan
-
-        unselected_existing = all_computed_columns - selected_output_columns
-        for col in unselected_existing:
-            if col not in working.columns:
-                working[col] = np.nan
-            if col not in self.dataset_state.disabled_columns and col != self.dataset_state.target_column:
-                self.dataset_state.disabled_columns.append(col)
-
-        for col in selected_output_columns:
-            if col in self.dataset_state.disabled_columns:
-                self.dataset_state.disabled_columns.remove(col)
-
-        self.df = working
-        self.dataset_state.computed_feature_columns = sorted(list(all_computed_columns | selected_output_columns))
         self.refresh_columns()
+
+    def build_effective_dataframe(self, label: Optional[str] = None) -> pd.DataFrame:
+        """
+        Build dataframe from the CURRENT modified config:
+        - uses current session.df
+        - drops currently disabled columns
+        - keeps label column if present
+        """
+        self.ensure_data()
+
+        effective = self.df.copy()
+        label = label or self.dataset_state.target_column
+
+        drop_cols = [
+            c for c in self.dataset_state.disabled_columns
+            if c in effective.columns and c != label
+        ]
+        effective = effective.drop(columns=drop_cols, errors="ignore")
+        return effective
 
     def preview(self, n: int = 20) -> List[Dict[str, Any]]:
         self.ensure_data()
-        safe_df = self.df.head(n).copy().replace({np.nan: None})
+        safe_df = self.df.head(n).copy()
+        safe_df = safe_df.replace({np.nan: None})
         return safe_df.to_dict(orient="records")
 
     def column_states(self) -> List[Dict[str, Any]]:
@@ -295,6 +306,48 @@ class SessionState:
             )
         return out
 
+    def save_data_config(self, path: str | Path) -> str:
+        self.ensure_data()
+
+        payload = {
+            "oryginal_data_path": self.dataset_state.source_path,
+            "y_column": self.dataset_state.target_column,
+            "disabled_features": self.dataset_state.disabled_columns,
+            "feature_bank": self.training_config.selected_feature_bank,
+        }
+
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        return str(path)
+
+    def load_data_config(self, path: str | Path) -> Dict[str, Any]:
+        self.ensure_data()
+
+        path = Path(path)
+        payload = json.loads(path.read_text(encoding="utf-8"))
+
+        y_column = payload.get("y_column")
+        disabled_features = payload.get("disabled_features", [])
+        feature_bank = RowFeatureBank.validate(payload.get("feature_bank", []))
+
+        if y_column is not None and y_column not in self.raw_df.columns:
+            raise ValueError(f"Configured y_column '{y_column}' is not present in loaded data.")
+
+        invalid_disabled = [c for c in disabled_features if c not in self.raw_df.columns]
+        if invalid_disabled:
+            raise ValueError(f"Configured disabled features not present in loaded data: {invalid_disabled}")
+
+        self.dataset_state.target_column = y_column
+        self.dataset_state.disabled_columns = [
+            c for c in disabled_features if c != y_column
+        ]
+        self.training_config.selected_feature_bank = feature_bank
+
+        self.apply_feature_bank_from_raw(feature_bank)
+
+        return payload
+
 
 # --------------------------------------------------
 # Training engine
@@ -319,17 +372,17 @@ class TrainingEngine:
 
     def _build_training_dataframe(self, session: SessionState) -> pd.DataFrame:
         session.ensure_data()
-        df = session.df.copy()
         label = session.dataset_state.target_column
-        disabled = session.dataset_state.disabled_columns
 
         if not label:
             raise ValueError("Target column is not set.")
+
+        df = session.build_effective_dataframe(label=label)
+
         if label not in df.columns:
             raise ValueError(f"Target column '{label}' not found in dataframe.")
 
-        drop_cols = [c for c in disabled if c != label and c in df.columns]
-        return df.drop(columns=drop_cols, errors="ignore")
+        return df
 
     def _clean_invalid_label_rows(self, df: pd.DataFrame, label: str, task_type: str) -> tuple[pd.DataFrame, int]:
         cleaned = df.copy()
@@ -568,10 +621,13 @@ class SHAPExplainer:
         max_rows: int = 200,
     ) -> pd.DataFrame:
         predictor = TabularPredictor.load(experiment.predictor_path)
-        source_df = session.df.copy()
+
+        # IMPORTANT:
+        # Use CURRENT modified config, not historical experiment config.
+        source_df = session.build_effective_dataframe(label=experiment.label)
 
         if experiment.label not in source_df.columns:
-            raise ValueError(f"Label column '{experiment.label}' not found in current dataframe.")
+            raise ValueError(f"Label column '{experiment.label}' not found in current effective dataframe.")
 
         X = source_df.drop(columns=[experiment.label], errors="ignore")
         if len(X) > max_rows:
@@ -631,7 +687,13 @@ class PermutationExplainer:
         model_names: Optional[List[str]] = None,
     ) -> pd.DataFrame:
         predictor = TabularPredictor.load(experiment.predictor_path)
-        source_df = session.df.copy()
+
+        # IMPORTANT:
+        # Use CURRENT modified config, not historical experiment config.
+        source_df = session.build_effective_dataframe(label=experiment.label)
+
+        if experiment.label not in source_df.columns:
+            raise ValueError(f"Label column '{experiment.label}' not found in current effective dataframe.")
 
         rows = []
         chosen_models = model_names or experiment.models

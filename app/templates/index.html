@@ -22,11 +22,34 @@
 
         <div class="row-inline">
           <input type="file" id="fileInput" />
-          <button id="loadBtn">Load</button>
+          <button id="loadBtn">Load data</button>
         </div>
         <p class="hint">Supported: CSV, Excel, Parquet</p>
 
-        <h3>Data preview</h3>
+        <div class="row-inline space-top">
+          <label for="configFileInput">Load config:</label>
+          <input type="file" id="configFileInput" accept=".json" />
+          <button id="loadConfigBtn">Load config file</button>
+        </div>
+
+        <div class="row-inline space-top">
+          <label for="configFilename">Save data config as:</label>
+          <input id="configFilename" value="data_config.json" />
+          <button id="saveDataConfigBtn">Save data config</button>
+        </div>
+
+        <h3 class="space-top">Feature bank</h3>
+        <div id="featureBankBox" class="checkbox-row">
+          <label><input type="checkbox" value="mean"> mean</label>
+          <label><input type="checkbox" value="min"> min</label>
+          <label><input type="checkbox" value="max"> max</label>
+        </div>
+
+        <div class="row-inline">
+          <button id="computeFeaturesBtn">Compute features</button>
+        </div>
+
+        <h3 class="space-top">Data preview</h3>
         <p class="hint">Right-click a column header: set as Y or disable feature.</p>
         <div class="legend">
           <span class="badge yellow">Y / target</span>
@@ -74,16 +97,8 @@
           <label><input type="checkbox" value="FASTAI"> FASTAI</label>
         </div>
 
-        <h3>Feature bank</h3>
-        <div id="featureBankBox" class="checkbox-row">
-          <label><input type="checkbox" value="mean"> mean</label>
-          <label><input type="checkbox" value="min"> min</label>
-          <label><input type="checkbox" value="max"> max</label>
-        </div>
-
         <div class="row-inline">
-          <button id="updatePreviewBtn">Update data in preview</button>
-          <button id="saveConfigBtn">Save config</button>
+          <button id="saveConfigBtn">Save modeling config</button>
           <button id="trainBtn">Train</button>
         </div>
 

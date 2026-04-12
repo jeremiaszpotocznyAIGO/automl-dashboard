@@ -19,7 +19,9 @@ app = FastAPI(title="Minimal AutoML Dashboard")
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 UPLOAD_DIR = BASE_DIR / "data" / "uploads"
+CONFIG_DIR = BASE_DIR / "data" / "configs"
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+CONFIG_DIR.mkdir(parents=True, exist_ok=True)
 
 app.mount("/static", StaticFiles(directory=str(BASE_DIR / "app" / "static")), name="static")
 templates = Jinja2Templates(directory=str(BASE_DIR / "app" / "templates"))
@@ -137,18 +139,65 @@ async def configure(payload: Dict[str, Any]):
         raise HTTPException(status_code=400, detail=str(e))
 
 
-@app.post("/api/update-preview-features")
-async def update_preview_features(payload: Dict[str, Any]):
+@app.post("/api/compute-features")
+async def compute_features(payload: Dict[str, Any]):
     try:
         selected = payload.get("selected_feature_bank", [])
-        session.training_config.selected_feature_bank = selected
-        session.apply_feature_bank_to_preview(selected)
+        session.apply_feature_bank_from_raw(selected)
 
         return {
             "status": "ok",
             "columns": session.column_states(),
             "preview": session.preview(20),
             "dataset": session.dataset_state.as_dict(),
+            "training_config": {
+                "selected_feature_bank": session.training_config.selected_feature_bank
+            },
+        }
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/save-data-config")
+async def save_data_config(payload: Dict[str, Any]):
+    try:
+        filename = payload.get("filename", "data_config.json")
+        if not filename.endswith(".json"):
+            filename += ".json"
+
+        save_path = CONFIG_DIR / filename
+        saved_path = session.save_data_config(save_path)
+
+        return {
+            "status": "ok",
+            "config_path": saved_path,
+        }
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/load-data-config")
+async def load_data_config(file: UploadFile = File(...)):
+    try:
+        save_path = CONFIG_DIR / file.filename
+        content = await file.read()
+        save_path.write_bytes(content)
+
+        payload = session.load_data_config(save_path)
+
+        return {
+            "status": "ok",
+            "loaded_config": payload,
+            "dataset": session.dataset_state.as_dict(),
+            "columns": session.column_states(),
+            "preview": session.preview(20),
+            "training_config": {
+                "task_type": session.training_config.task_type,
+                "eval_metric": session.training_config.eval_metric,
+                "selected_models": session.training_config.selected_models,
+                "selected_feature_bank": session.training_config.selected_feature_bank,
+                "time_limit": session.training_config.time_limit,
+            },
         }
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))

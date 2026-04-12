@@ -1,0 +1,10 @@
+{
+  "oryginal_data_path": "/Users/jeremiasz/praca/automl-demo/ml_dashboard/data/uploads/heart_disease_uci.csv",
+  "y_column": "num",
+  "disabled_features": [
+    "id"
+  ],
+  "feature_bank": [
+    "mean"
+  ]
+}
