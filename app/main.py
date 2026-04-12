@@ -20,17 +20,22 @@ app = FastAPI(title="Minimal AutoML Dashboard")
 BASE_DIR = Path(__file__).resolve().parent.parent
 UPLOAD_DIR = BASE_DIR / "data" / "uploads"
 CONFIG_DIR = BASE_DIR / "data" / "configs"
+OUTPUT_DIR = BASE_DIR / "outputs"
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 app.mount("/static", StaticFiles(directory=str(BASE_DIR / "app" / "static")), name="static")
 templates = Jinja2Templates(directory=str(BASE_DIR / "app" / "templates"))
 
 loader = DataLoader()
 session = SessionState()
-trainer = TrainingEngine(outputs_dir=str(BASE_DIR / "outputs"))
+trainer = TrainingEngine(outputs_dir=str(OUTPUT_DIR))
 shap_explainer = SHAPExplainer()
 perm_explainer = PermutationExplainer()
+
+# discover saved experiments on startup
+session.experiments.update(trainer.discover_experiments())
 
 
 def _training_config_payload():
@@ -80,12 +85,22 @@ def _dataset_summary_payload():
             type_counts["x"] += 1
 
     return {
-        "shape": {
-            "rows": int(rows),
-            "cols": int(cols),
-        },
+        "shape": {"rows": int(rows), "cols": int(cols)},
         "type_counts": type_counts,
     }
+
+
+def _restore_session_from_run_config(run_config_path: str | Path):
+    run_config_path = Path(run_config_path)
+    payload = pd.read_json(run_config_path).to_dict() if False else None  # no-op to keep lint quiet
+    import json
+
+    cfg = json.loads(run_config_path.read_text(encoding="utf-8"))
+    data_path = Path(cfg["oryginal_data_path"])
+
+    df = loader.load(data_path)
+    session.load_dataframe(df, str(data_path))
+    session.load_data_config(run_config_path)
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -137,6 +152,7 @@ def get_state():
             "status": "empty",
             "message": str(e),
             "training_job": session.training_job.as_dict(),
+            "experiments": [exp.as_dict() for exp in session.experiments.values()],
         }
 
 
@@ -277,22 +293,16 @@ async def configure(payload: Dict[str, Any]):
 
         if "task_type" in payload:
             cfg.task_type = payload["task_type"]
-
         if "eval_metric" in payload:
             cfg.eval_metric = payload["eval_metric"] or None
-
         if "selected_models" in payload:
             cfg.selected_models = payload["selected_models"]
-
         if "selected_feature_bank" in payload:
             cfg.selected_feature_bank = payload["selected_feature_bank"]
-
         if "time_limit" in payload:
             cfg.time_limit = int(payload["time_limit"])
-
         if "split_mode" in payload:
             cfg.split_mode = payload["split_mode"]
-
         if "test_ratio" in payload:
             cfg.test_ratio = float(payload["test_ratio"])
 
@@ -329,10 +339,7 @@ async def save_data_config(payload: Dict[str, Any]):
         save_path = CONFIG_DIR / filename
         saved_path = session.save_data_config(save_path)
 
-        return {
-            "status": "ok",
-            "config_path": saved_path,
-        }
+        return {"status": "ok", "config_path": saved_path}
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -375,16 +382,51 @@ def train_status():
 
 @app.get("/api/experiments")
 def list_experiments():
-    return {
-        "experiments": [exp.as_dict() for exp in session.experiments.values()]
-    }
+    # refresh discovery to include folders created outside current process
+    discovered = trainer.discover_experiments()
+    session.experiments.update(discovered)
+    return {"experiments": [exp.as_dict() for exp in session.experiments.values()]}
 
 
 @app.get("/api/experiments/{experiment_id}")
 def get_experiment(experiment_id: str):
+    discovered = trainer.discover_experiments()
+    session.experiments.update(discovered)
+
     if experiment_id not in session.experiments:
         raise HTTPException(status_code=404, detail="Experiment not found.")
-    return {"status": "ok", "experiment": session.experiments[experiment_id].as_dict()}
+
+    exp = session.experiments[experiment_id]
+
+    restored = False
+    restore_message = None
+    if exp.run_config_path and Path(exp.run_config_path).exists():
+        try:
+            _restore_session_from_run_config(exp.run_config_path)
+            restored = True
+            restore_message = f"Restored data and modeling state from {exp.run_config_path}"
+        except Exception as e:
+            restore_message = f"Experiment found, but restore failed: {e}"
+
+    response = {
+        "status": "ok",
+        "experiment": exp.as_dict(),
+        "restored": restored,
+        "restore_message": restore_message,
+    }
+
+    if restored:
+        response.update(
+            {
+                "dataset": session.dataset_state.as_dict(),
+                "columns": session.column_states(),
+                "preview": session.preview(20),
+                "training_config": _training_config_payload(),
+                "summary": _dataset_summary_payload(),
+            }
+        )
+
+    return response
 
 
 @app.post("/api/analyze")
@@ -393,6 +435,9 @@ async def analyze(payload: Dict[str, Any]):
         experiment_id = payload["experiment_id"]
         models = payload.get("models", [])
         explainer_type = payload.get("explainer_type", "shap")
+
+        discovered = trainer.discover_experiments()
+        session.experiments.update(discovered)
 
         if experiment_id not in session.experiments:
             raise ValueError("Experiment not found.")
@@ -407,10 +452,6 @@ async def analyze(payload: Dict[str, Any]):
             raise ValueError("Unknown explainer type.")
 
         df = df.replace({pd.NA: None, float("nan"): None})
-
-        return {
-            "status": "ok",
-            "rows": df.to_dict(orient="records"),
-        }
+        return {"status": "ok", "rows": df.to_dict(orient="records")}
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))

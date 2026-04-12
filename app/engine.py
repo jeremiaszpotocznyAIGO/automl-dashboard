@@ -4,7 +4,6 @@ from dataclasses import dataclass, field, asdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Literal
 import json
-import re
 import threading
 
 import numpy as np
@@ -35,7 +34,7 @@ class DatasetState:
     column_type_overrides: Dict[str, str] = field(default_factory=dict)
     filters: List[Dict[str, Any]] = field(default_factory=list)
     ml_parsing_enabled: bool = False
-    preprocessed_columns: Dict[str, str] = field(default_factory=dict)  # {"col": "numerical"}
+    preprocessed_columns: Dict[str, str] = field(default_factory=dict)
 
     def as_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -71,6 +70,8 @@ class ExperimentRecord:
     time_column: Optional[str]
     leaderboard: List[Dict[str, Any]]
     leaderboard_csv_path: str
+    run_config_path: Optional[str] = None
+    experiment_meta_path: Optional[str] = None
 
     def as_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -249,9 +250,7 @@ class SessionState:
         if column in self.dataset_state.disabled_columns:
             self.dataset_state.disabled_columns.remove(column)
 
-        # time is its own type domain
         self.dataset_state.column_type_overrides.pop(column, None)
-
         self.dataset_state.time_column = column
         self._rebuild_working_dataframe()
 
@@ -357,8 +356,17 @@ class SessionState:
 
         df = self.get_filtered_raw_df(exclude_filter_column=column)
         values = df[column].dropna().astype(str).unique().tolist()
-        values = sorted(values)
-        return values
+        return sorted(values)
+
+    @staticmethod
+    def _clean_numeric_like_series(series: pd.Series) -> pd.Series:
+        s = series.astype(str).str.strip().str.lower()
+        s = (
+            s.str.replace(",", "", regex=False)
+             .str.replace(r"^\s*[<>]=?\s*", "", regex=True)
+             .str.replace(r"\s+", "", regex=True)
+        )
+        return s
 
     def _ml_parse_numeric_like_columns(self, df: pd.DataFrame) -> tuple[pd.DataFrame, Dict[str, str]]:
         out = df.copy()
@@ -369,6 +377,7 @@ class SessionState:
             self.dataset_state.time_column,
             *self.dataset_state.disabled_columns,
         }
+        na_strings = {"", "nan", "na", "null", "none", "n/a", "missing"}
 
         for col in out.columns:
             if col in protected:
@@ -380,7 +389,6 @@ class SessionState:
             if pd.api.types.is_datetime64_any_dtype(out[col]):
                 continue
 
-            # allow object, string, and categorical columns
             if not (
                 pd.api.types.is_object_dtype(out[col]) or
                 pd.api.types.is_string_dtype(out[col]) or
@@ -389,37 +397,26 @@ class SessionState:
                 continue
 
             s = out[col]
-            non_null = s.dropna()
-            if len(non_null) == 0:
+            if s.dropna().empty:
                 continue
 
-            s_str = non_null.astype(str).str.strip()
-
-            # Remove common wrappers like >, <, <=, >=, commas, spaces
-            cleaned = (
-                s_str
-                .str.replace(",", "", regex=False)
-                .str.replace(r"^\s*[<>]=?\s*", "", regex=True)
-                .str.replace(r"\s+", "", regex=True)
-            )
-
+            cleaned = self._clean_numeric_like_series(s)
+            is_na_like = cleaned.isin(na_strings)
             parsed = pd.to_numeric(cleaned, errors="coerce")
-            parse_ratio = parsed.notna().mean()
 
-            # ML-friendly heuristic
+            valid_mask = ~is_na_like
+            valid_total = int(valid_mask.sum())
+            if valid_total == 0:
+                continue
+
+            valid_parsed = int(parsed[valid_mask].notna().sum())
+            parse_ratio = valid_parsed / valid_total
+
             if parse_ratio >= 0.7:
-                all_str = out[col].astype(str).str.strip()
-                cleaned_all = (
-                    all_str
-                    .str.replace(",", "", regex=False)
-                    .str.replace(r"^\s*[<>]=?\s*", "", regex=True)
-                    .str.replace(r"\s+", "", regex=True)
-                )
-                out[col] = pd.to_numeric(cleaned_all, errors="coerce")
+                out[col] = pd.to_numeric(cleaned, errors="coerce")
                 affected[col] = "numerical"
 
         return out, affected
-
 
     def _apply_preprocessing(self, df: pd.DataFrame) -> pd.DataFrame:
         out = df.copy()
@@ -438,14 +435,14 @@ class SessionState:
         for col, kind in overrides.items():
             if col not in out.columns:
                 continue
-
             if self.dataset_state.time_column == col:
                 continue
 
             if kind == "categorical":
                 out[col] = out[col].astype("category")
             elif kind == "numerical":
-                out[col] = pd.to_numeric(out[col], errors="coerce")
+                cleaned = self._clean_numeric_like_series(out[col])
+                out[col] = pd.to_numeric(cleaned, errors="coerce")
 
         return out
 
@@ -498,10 +495,7 @@ class SessionState:
             if c in effective.columns and c != label and c != time_col
         ]
         effective = effective.drop(columns=drop_cols, errors="ignore")
-
-        # dataframe already went through preprocessing, but manual overrides may still be relevant after recompute
         effective = self._apply_type_overrides(effective)
-
         return effective
 
     def preview(self, n: int = 20) -> List[Dict[str, Any]]:
@@ -532,7 +526,6 @@ class SessionState:
 
         if pd.api.types.is_numeric_dtype(series):
             return "Numerical"
-
         return "Categorical"
 
     def _infer_origin_property(self, col: str) -> str:
@@ -551,9 +544,8 @@ class SessionState:
 
         out = []
         for c in self.df.columns:
-            props = []
+            props: List[str] = []
 
-            # structural
             if c == target:
                 props.append("Y")
             else:
@@ -561,7 +553,6 @@ class SessionState:
             if c in disabled:
                 props.append("Disabled")
 
-            # type hint
             if c == time_col:
                 props.append("Time")
             else:
@@ -569,7 +560,6 @@ class SessionState:
                 if type_prop:
                     props.append(type_prop)
 
-            # origin
             props.append(self._infer_origin_property(c))
 
             out.append(
@@ -582,10 +572,13 @@ class SessionState:
 
         return out
 
-    def save_data_config(self, path: str | Path) -> str:
+    def export_run_config(self) -> Dict[str, Any]:
         self.ensure_data()
-
-        payload = {
+        column_type_overrides = {
+            k: v for k, v in self.dataset_state.column_type_overrides.items()
+            if k != self.dataset_state.time_column
+        }
+        return {
             "oryginal_data_path": self.dataset_state.source_path,
             "y_column": self.dataset_state.target_column,
             "time_column": self.dataset_state.time_column,
@@ -593,11 +586,19 @@ class SessionState:
             "feature_bank": self.training_config.selected_feature_bank,
             "split_mode": self.training_config.split_mode,
             "test_ratio": self.training_config.test_ratio,
-            "column_type_overrides": self.dataset_state.column_type_overrides,
+            "column_type_overrides": column_type_overrides,
             "filters": self.dataset_state.filters,
             "ml_parsing_enabled": self.dataset_state.ml_parsing_enabled,
             "preprocessed_columns": self.dataset_state.preprocessed_columns,
+            "task_type": self.training_config.task_type,
+            "eval_metric": self.training_config.eval_metric,
+            "selected_models": self.training_config.selected_models,
+            "time_limit": self.training_config.time_limit,
         }
+
+    def save_data_config(self, path: str | Path) -> str:
+        self.ensure_data()
+        payload = self.export_run_config()
 
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -616,13 +617,15 @@ class SessionState:
         feature_bank = RowFeatureBank.validate(payload.get("feature_bank", []))
         split_mode = payload.get("split_mode", "random")
         test_ratio = float(payload.get("test_ratio", 0.2))
-        column_type_overrides = payload.get("column_type_overrides", {})
+        column_type_overrides = dict(payload.get("column_type_overrides", {}))
         filters = payload.get("filters", [])
         ml_parsing_enabled = bool(payload.get("ml_parsing_enabled", False))
 
+        if time_column in column_type_overrides:
+            column_type_overrides.pop(time_column)
+
         if y_column is not None and y_column not in self.raw_df.columns:
             raise ValueError(f"Configured y_column '{y_column}' is not present in loaded data.")
-
         if time_column is not None and time_column not in self.raw_df.columns:
             raise ValueError(f"Configured time_column '{time_column}' is not present in loaded data.")
 
@@ -632,13 +635,10 @@ class SessionState:
 
         if y_column and time_column and y_column == time_column:
             raise ValueError("Configured y_column and time_column cannot be the same.")
-
         if split_mode not in {"random", "time"}:
             raise ValueError("split_mode must be 'random' or 'time'.")
-
         if not (0.05 <= test_ratio <= 0.95):
             raise ValueError("test_ratio must be between 0.05 and 0.95.")
-
         if split_mode == "time" and not time_column:
             raise ValueError("Config requests time split but no time_column is set.")
 
@@ -647,8 +647,6 @@ class SessionState:
                 raise ValueError(f"Type override column '{col}' not present in loaded data.")
             if kind not in {"categorical", "numerical"}:
                 raise ValueError(f"Invalid override '{kind}' for column '{col}'")
-            if time_column == col:
-                raise ValueError(f"Column '{col}' cannot be both time and type-overridden.")
 
         for filt in filters:
             col = filt.get("column")
@@ -660,7 +658,7 @@ class SessionState:
         self.dataset_state.disabled_columns = [
             c for c in disabled_features if c != y_column and c != time_column
         ]
-        self.dataset_state.column_type_overrides = dict(column_type_overrides)
+        self.dataset_state.column_type_overrides = column_type_overrides
         self.dataset_state.filters = list(filters)
         self.dataset_state.ml_parsing_enabled = ml_parsing_enabled
         self.dataset_state.preprocessed_columns = {}
@@ -668,9 +666,12 @@ class SessionState:
         self.training_config.selected_feature_bank = feature_bank
         self.training_config.split_mode = split_mode
         self.training_config.test_ratio = test_ratio
+        self.training_config.task_type = payload.get("task_type", self.training_config.task_type)
+        self.training_config.eval_metric = payload.get("eval_metric", self.training_config.eval_metric)
+        self.training_config.selected_models = payload.get("selected_models", self.training_config.selected_models)
+        self.training_config.time_limit = int(payload.get("time_limit", self.training_config.time_limit))
 
         self.apply_feature_bank_from_raw(feature_bank)
-
         return payload
 
 
@@ -681,6 +682,69 @@ class TrainingEngine:
     def __init__(self, outputs_dir: str = "outputs"):
         self.outputs_dir = Path(outputs_dir)
         self.outputs_dir.mkdir(parents=True, exist_ok=True)
+
+    def discover_experiments(self) -> Dict[str, ExperimentRecord]:
+        experiments: Dict[str, ExperimentRecord] = {}
+
+        for exp_dir in sorted(self.outputs_dir.glob("exp_*")):
+            if not exp_dir.is_dir():
+                continue
+
+            exp_id = exp_dir.name
+            leaderboard_csv = exp_dir / "leaderboard.csv"
+            meta_path = exp_dir / "experiment_meta.json"
+            run_config_path = exp_dir / "run_config.json"
+
+            leaderboard_rows: List[Dict[str, Any]] = []
+            if leaderboard_csv.exists():
+                try:
+                    leaderboard_rows = pd.read_csv(leaderboard_csv).replace({np.nan: None}).to_dict(orient="records")
+                except Exception:
+                    leaderboard_rows = []
+
+            if meta_path.exists():
+                try:
+                    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                    experiments[exp_id] = ExperimentRecord(
+                        experiment_id=meta.get("experiment_id", exp_id),
+                        predictor_path=meta.get("predictor_path", str(exp_dir)),
+                        label=meta.get("label", ""),
+                        task_type=meta.get("task_type", "classification"),
+                        eval_metric=meta.get("eval_metric"),
+                        models=meta.get("models", []),
+                        selected_feature_bank=meta.get("selected_feature_bank", []),
+                        disabled_columns=meta.get("disabled_columns", []),
+                        split_mode=meta.get("split_mode", "random"),
+                        test_ratio=float(meta.get("test_ratio", 0.2)),
+                        time_column=meta.get("time_column"),
+                        leaderboard=leaderboard_rows,
+                        leaderboard_csv_path=str(leaderboard_csv),
+                        run_config_path=str(run_config_path) if run_config_path.exists() else None,
+                        experiment_meta_path=str(meta_path),
+                    )
+                    continue
+                except Exception:
+                    pass
+
+            experiments[exp_id] = ExperimentRecord(
+                experiment_id=exp_id,
+                predictor_path=str(exp_dir),
+                label="",
+                task_type="classification",
+                eval_metric=None,
+                models=[],
+                selected_feature_bank=[],
+                disabled_columns=[],
+                split_mode="random",
+                test_ratio=0.2,
+                time_column=None,
+                leaderboard=leaderboard_rows,
+                leaderboard_csv_path=str(leaderboard_csv) if leaderboard_csv.exists() else "",
+                run_config_path=str(run_config_path) if run_config_path.exists() else None,
+                experiment_meta_path=str(meta_path) if meta_path.exists() else None,
+            )
+
+        return experiments
 
     def _infer_problem_type(self, df: pd.DataFrame, label: str, task_type: str) -> str:
         if task_type == "regression":
@@ -698,15 +762,12 @@ class TrainingEngine:
     def _build_training_dataframe(self, session: SessionState) -> pd.DataFrame:
         session.ensure_data()
         label = session.dataset_state.target_column
-
         if not label:
             raise ValueError("Target column is not set.")
 
         df = session.build_effective_dataframe(label=label)
-
         if label not in df.columns:
             raise ValueError(f"Target column '{label}' not found in dataframe.")
-
         return df
 
     def _clean_invalid_label_rows(self, df: pd.DataFrame, label: str, task_type: str) -> tuple[pd.DataFrame, int]:
@@ -739,7 +800,6 @@ class TrainingEngine:
 
         test_size = max(1, int(round(n * test_ratio)))
         train_size = n - test_size
-
         if train_size < 1:
             raise ValueError("Train split became empty. Reduce test ratio.")
 
@@ -763,33 +823,21 @@ class TrainingEngine:
             else:
                 parsed_num = pd.to_numeric(raw_order, errors="coerce")
                 num_parse_ratio = parsed_num.notna().mean()
-
                 if num_parse_ratio >= 0.5:
                     order_key = parsed_num
                 else:
                     order_key = raw_order.astype(str)
 
-            ordered = ordered.assign(_order_key=order_key)
             ordered = (
-                ordered
-                .sort_values(
-                    by="_order_key",
-                    ascending=True,
-                    kind="stable",
-                    na_position="last",
-                )
+                ordered.assign(_order_key=order_key)
+                .sort_values(by="_order_key", ascending=True, kind="stable", na_position="last")
                 .drop(columns=["_order_key"])
                 .reset_index(drop=True)
             )
-
-            train_df = ordered.iloc[:train_size].copy()
-            test_df = ordered.iloc[train_size:].copy()
-            return train_df, test_df
+            return ordered.iloc[:train_size].copy(), ordered.iloc[train_size:].copy()
 
         shuffled = df.sample(frac=1.0, random_state=42).reset_index(drop=True)
-        train_df = shuffled.iloc[:train_size].copy()
-        test_df = shuffled.iloc[train_size:].copy()
-        return train_df, test_df
+        return shuffled.iloc[:train_size].copy(), shuffled.iloc[train_size:].copy()
 
     def _add_failed_row(self, session: SessionState, model_name: str, error_text: str):
         row = {
@@ -879,7 +927,6 @@ class TrainingEngine:
                             path=str(predictor_path),
                             verbosity=2,
                         )
-
                         predictor_candidate.fit(
                             train_data=train_df,
                             hyperparameters=model_hparams,
@@ -897,8 +944,8 @@ class TrainingEngine:
                         )
 
                     current_lb = predictor.leaderboard(test_df, silent=True).copy()
-
                     matching = current_lb[current_lb["model"].astype(str).str.contains(model_name, na=False)].copy()
+
                     if matching.empty:
                         unseen = current_lb[~current_lb["model"].isin(trained_model_names)].copy()
                         if unseen.empty:
@@ -918,7 +965,6 @@ class TrainingEngine:
                         row_dict = matching.iloc[0].replace({np.nan: None}).to_dict()
 
                     row_dict["status"] = "OK"
-
                     model_real_name = str(row_dict.get("model", model_name))
                     if model_real_name not in trained_model_names:
                         trained_model_names.append(model_real_name)
@@ -956,8 +1002,6 @@ class TrainingEngine:
             if predictor is None or len(trained_model_names) == 0:
                 raise ValueError(
                     "No selected model trained successfully. "
-                    "Common causes: incompatible eval_metric for task, non-numeric regression target, "
-                    "unsupported data/label format, or model-specific training failure. "
                     "Check failed rows in the leaderboard for the first captured errors."
                 )
 
@@ -968,12 +1012,33 @@ class TrainingEngine:
             failed_rows_df = pd.DataFrame(
                 [r for r in session.training_job.leaderboard_rows if str(r.get("status")) == "FAILED"]
             )
-
             if not failed_rows_df.empty:
                 final_lb = pd.concat([final_lb, failed_rows_df], ignore_index=True, sort=False)
 
             leaderboard_csv_path = predictor_path / "leaderboard.csv"
             final_lb.to_csv(leaderboard_csv_path, index=False)
+
+            run_config_path = predictor_path / "run_config.json"
+            run_config_payload = session.export_run_config()
+            run_config_path.write_text(json.dumps(run_config_payload, indent=2), encoding="utf-8")
+
+            meta_path = predictor_path / "experiment_meta.json"
+            meta_payload = {
+                "experiment_id": experiment_id,
+                "predictor_path": str(predictor_path),
+                "label": label,
+                "task_type": cfg.task_type,
+                "eval_metric": cfg.eval_metric,
+                "models": predictor.model_names(),
+                "selected_feature_bank": cfg.selected_feature_bank.copy(),
+                "disabled_columns": session.dataset_state.disabled_columns.copy(),
+                "split_mode": cfg.split_mode,
+                "test_ratio": cfg.test_ratio,
+                "time_column": session.dataset_state.time_column,
+                "leaderboard_csv_path": str(leaderboard_csv_path),
+                "run_config_path": str(run_config_path),
+            }
+            meta_path.write_text(json.dumps(meta_payload, indent=2), encoding="utf-8")
 
             record = ExperimentRecord(
                 experiment_id=experiment_id,
@@ -989,6 +1054,8 @@ class TrainingEngine:
                 time_column=session.dataset_state.time_column,
                 leaderboard=final_lb.to_dict(orient="records"),
                 leaderboard_csv_path=str(leaderboard_csv_path),
+                run_config_path=str(run_config_path),
+                experiment_meta_path=str(meta_path),
             )
 
             with session._lock:

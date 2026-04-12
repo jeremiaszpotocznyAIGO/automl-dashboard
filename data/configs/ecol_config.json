@@ -120,5 +120,12 @@
     "Overall_assessment_DP": "numerical",
     "Diameter_DI": "numerical",
     "Fuel_content": "numerical"
-  }
+  },
+  "task_type": "classification",
+  "eval_metric": null,
+  "selected_models": [
+    "GBM",
+    "RF"
+  ],
+  "time_limit": 60
 }

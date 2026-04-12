@@ -1,0 +1,22 @@
+{
+  "oryginal_data_path": "/Users/jeremiasz/praca/automl-demo/ml_dashboard/data/uploads/heart_disease_uci.csv",
+  "y_column": "num",
+  "time_column": null,
+  "disabled_features": [],
+  "feature_bank": [],
+  "split_mode": "random",
+  "test_ratio": 0.2,
+  "column_type_overrides": {
+    "num": "categorical"
+  },
+  "filters": [],
+  "ml_parsing_enabled": false,
+  "preprocessed_columns": {},
+  "task_type": "classification",
+  "eval_metric": null,
+  "selected_models": [
+    "GBM",
+    "RF"
+  ],
+  "time_limit": 60
+}

@@ -119,8 +119,7 @@ function setMlParsingStatus(text) {
 }
 
 function propertyClass(prop) {
-  const p = prop.toLowerCase();
-  return `prop-${p}`;
+  return `prop-${prop.toLowerCase()}`;
 }
 
 function renderPreviewTable(columns, rows) {
@@ -304,11 +303,7 @@ function renderLeaderboard(rows) {
 
 function renderSelectedModels() {
   const box = document.getElementById("selectedModelsBox");
-  if (!selectedLeaderboardModels.length) {
-    box.textContent = "None";
-    return;
-  }
-  box.textContent = selectedLeaderboardModels.join(", ");
+  box.textContent = selectedLeaderboardModels.length ? selectedLeaderboardModels.join(", ") : "None";
 }
 
 function renderAnalysis(rows) {
@@ -320,9 +315,7 @@ function renderAnalysis(rows) {
 
   const cols = Object.keys(rows[0]);
   const head = cols.map(c => `<th>${c}</th>`).join("");
-  const body = rows.map(r => {
-    return `<tr>${cols.map(c => `<td>${r[c] ?? ""}</td>`).join("")}</tr>`;
-  }).join("");
+  const body = rows.map(r => `<tr>${cols.map(c => `<td>${r[c] ?? ""}</td>`).join("")}</tr>`).join("");
 
   wrap.innerHTML = `
     <div class="table-scroll">
@@ -359,6 +352,7 @@ async function refreshState() {
 
   if (state.status === "empty") {
     setTrainingStatus(state.training_job || {});
+    await loadExperiments();
     return;
   }
 
@@ -400,9 +394,18 @@ async function loadExperimentIntoAnalysis(experimentId) {
 
   renderLeaderboard(exp.leaderboard || []);
   document.getElementById("leaderboardSavedPath").textContent = exp.leaderboard_csv_path || "-";
-  document.getElementById("trainingMessage").textContent = `Loaded experiment ${exp.experiment_id}`;
-  document.getElementById("trainingStatus").textContent = "loaded";
+  document.getElementById("trainingMessage").textContent = data.restore_message || `Loaded experiment ${exp.experiment_id}`;
+  document.getElementById("trainingStatus").textContent = data.restored ? "restored" : "loaded";
   document.getElementById("currentTrainingModel").textContent = "-";
+
+  if (data.restored) {
+    renderPreviewTable(data.columns || [], data.preview || []);
+    applyTrainingConfigToUI(data.training_config || {});
+    applyDatasetStateToUI(data.dataset || {});
+    renderActiveFilters(data.dataset?.filters || []);
+    renderSummary(data.summary || null);
+    setMlParsingStatus(data.dataset?.ml_parsing_enabled ? "complete" : "idle");
+  }
 
   selectedLeaderboardModels = [];
   renderSelectedModels();
@@ -422,9 +425,7 @@ function collectConfigPayload() {
 }
 
 async function startTrainingPolling() {
-  if (trainingPollTimer) {
-    clearInterval(trainingPollTimer);
-  }
+  if (trainingPollTimer) clearInterval(trainingPollTimer);
 
   trainingPollTimer = setInterval(async () => {
     try {
@@ -432,9 +433,7 @@ async function startTrainingPolling() {
       const job = data.job;
       setTrainingStatus(job);
 
-      if (job.leaderboard_rows) {
-        renderLeaderboard(job.leaderboard_rows);
-      }
+      if (job.leaderboard_rows) renderLeaderboard(job.leaderboard_rows);
 
       if (job.status === "completed" || job.status === "failed") {
         clearInterval(trainingPollTimer);
@@ -569,7 +568,6 @@ document.getElementById("loadConfigBtn").addEventListener("click", async () => {
 document.getElementById("saveDataConfigBtn").addEventListener("click", async () => {
   try {
     await api("/api/configure", "POST", collectConfigPayload());
-
     const filename = document.getElementById("configFilename").value || "data_config.json";
     const data = await api("/api/save-data-config", "POST", { filename });
     alert(`Data config saved to: ${data.config_path}`);
@@ -581,7 +579,6 @@ document.getElementById("saveDataConfigBtn").addEventListener("click", async () 
 document.getElementById("computeFeaturesBtn").addEventListener("click", async () => {
   try {
     await api("/api/configure", "POST", collectConfigPayload());
-
     const data = await api("/api/compute-features", "POST", {
       selected_feature_bank: checkedValues("featureBankBox")
     });
@@ -644,14 +641,12 @@ document.getElementById("runAnalysisBtn").addEventListener("click", async () => 
       alert("Select an experiment first.");
       return;
     }
-
     if (!selectedLeaderboardModels.length) {
       alert("Select at least one leaderboard row/model.");
       return;
     }
 
     const explainerType = document.getElementById("explainerType").value;
-
     const data = await api("/api/analyze", "POST", {
       experiment_id: experimentId,
       models: selectedLeaderboardModels,
