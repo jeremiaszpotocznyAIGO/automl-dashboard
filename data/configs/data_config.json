@@ -1,10 +1,12 @@
 {
-  "oryginal_data_path": "/Users/jeremiasz/praca/automl-demo/ml_dashboard/data/uploads/heart_disease_uci.csv",
-  "y_column": "num",
+  "oryginal_data_path": "/Users/jeremiasz/praca/automl-demo/ml_dashboard/data/uploads/modeling_data.parquet",
+  "y_column": "Overall_Assessment",
+  "time_column": "Sample_Collection_Date",
   "disabled_features": [
-    "id"
+    "Lab_Number",
+    "Is_Feng"
   ],
-  "feature_bank": [
-    "mean"
-  ]
+  "feature_bank": [],
+  "split_mode": "time",
+  "test_ratio": 0.5
 }

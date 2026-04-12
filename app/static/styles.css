@@ -134,6 +134,10 @@ button {
   background: #d8ebff;
 }
 
+.badge.purple {
+  background: #ead8ff;
+}
+
 .table-scroll {
   overflow-x: auto;
   overflow-y: auto;
@@ -176,6 +180,10 @@ th.col-blue {
   background: #d8ebff;
 }
 
+th.col-purple {
+  background: #ead8ff;
+}
+
 tr.selected-row {
   background: #eef6ff;
 }
@@ -186,7 +194,7 @@ tr.selected-row {
   border: 1px solid #bbb;
   box-shadow: 0 2px 8px rgba(0,0,0,0.15);
   z-index: 9999;
-  min-width: 140px;
+  min-width: 150px;
 }
 
 .context-menu button {

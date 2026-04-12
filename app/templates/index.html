@@ -49,10 +49,27 @@
           <button id="computeFeaturesBtn">Compute features</button>
         </div>
 
+        <h3 class="space-top">Train / test split</h3>
+        <div class="grid">
+          <div>
+            <label for="splitMode">Split mode</label>
+            <select id="splitMode">
+              <option value="random">random split</option>
+              <option value="time">time split</option>
+            </select>
+          </div>
+
+          <div>
+            <label for="testRatioRange">Test ratio: <span id="testRatioValue">0.20</span></label>
+            <input id="testRatioRange" type="range" min="0.05" max="0.50" step="0.05" value="0.20" />
+          </div>
+        </div>
+
         <h3 class="space-top">Data preview</h3>
-        <p class="hint">Right-click a column header: set as Y or disable feature.</p>
+        <p class="hint">Right-click a column header: set as Y, set as TIME, or disable feature.</p>
         <div class="legend">
           <span class="badge yellow">Y / target</span>
+          <span class="badge purple">time column</span>
           <span class="badge red">disabled</span>
           <span class="badge blue">computed feature</span>
           <span class="badge">default X</span>
@@ -142,6 +159,7 @@
 
   <div id="contextMenu" class="context-menu hidden">
     <button id="ctxSetTarget">Set as Y</button>
+    <button id="ctxSetTime">Set as TIME</button>
     <button id="ctxDisable">Disable feature</button>
   </div>
 

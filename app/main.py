@@ -112,6 +112,18 @@ async def toggle_disabled(payload: Dict[str, Any]):
         }
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
+    
+@app.post("/api/set-time-column")
+async def set_time_column(payload: Dict[str, Any]):
+    try:
+        session.set_time_column(payload["column"])
+        return {
+            "status": "ok",
+            "columns": session.column_states(),
+            "preview": session.preview(20),
+        }
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @app.post("/api/configure")
@@ -133,6 +145,12 @@ async def configure(payload: Dict[str, Any]):
 
         if "time_limit" in payload:
             cfg.time_limit = int(payload["time_limit"])
+
+        if "split_mode" in payload:
+            cfg.split_mode = payload["split_mode"]
+
+        if "test_ratio" in payload:
+            cfg.test_ratio = float(payload["test_ratio"])
 
         return {"status": "ok"}
     except Exception as e:

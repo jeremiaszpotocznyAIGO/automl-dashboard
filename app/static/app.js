@@ -54,12 +54,29 @@ function setTrainingStatus(job) {
   document.getElementById("leaderboardSavedPath").textContent = job?.leaderboard_csv_path || "-";
 }
 
+function updateTestRatioLabel() {
+  const ratio = Number(document.getElementById("testRatioRange").value);
+  document.getElementById("testRatioValue").textContent = ratio.toFixed(2);
+}
+
+function handleSplitModeUI() {
+  const splitMode = document.getElementById("splitMode").value;
+  const hasTimeColumn = currentColumns.some(c => c.role === "TIME");
+  if (splitMode === "time" && !hasTimeColumn) {
+    alert("To use time split, first mark one column as TIME.");
+    document.getElementById("splitMode").value = "random";
+  }
+}
+
 function applyTrainingConfigToUI(trainingConfig) {
   if (!trainingConfig) return;
 
   document.getElementById("taskType").value = trainingConfig.task_type || "classification";
   document.getElementById("evalMetric").value = trainingConfig.eval_metric || "";
   document.getElementById("timeLimit").value = trainingConfig.time_limit || 60;
+  document.getElementById("splitMode").value = trainingConfig.split_mode || "random";
+  document.getElementById("testRatioRange").value = trainingConfig.test_ratio || 0.2;
+  updateTestRatioLabel();
 
   document.querySelectorAll("#modelsBox input[type='checkbox']").forEach(cb => {
     cb.checked = (trainingConfig.selected_models || []).includes(cb.value);
@@ -88,6 +105,7 @@ function renderPreviewTable(columns, rows) {
     let cls = "";
     if (col.color === "yellow") cls = "col-yellow";
     else if (col.color === "red") cls = "col-red";
+    else if (col.color === "purple") cls = "col-purple";
     else if (col.origin === "computed") cls = "col-blue";
 
     return `<th class="${cls}" data-col="${col.name}">
@@ -124,6 +142,8 @@ function renderPreviewTable(columns, rows) {
       showContextMenu(e.pageX, e.pageY);
     });
   });
+
+  handleSplitModeUI();
 }
 
 function renderLeaderboard(rows) {
@@ -248,7 +268,6 @@ async function loadExperiments(preferredExperimentId = null) {
   } else if (currentVal && experiments.some(x => x.experiment_id === currentVal)) {
     select.value = currentVal;
   } else if (experiments.length > 0) {
-    // default to the newest experiment (last inserted from backend list)
     select.value = experiments[experiments.length - 1].experiment_id;
   }
 }
@@ -277,6 +296,8 @@ function collectConfigPayload() {
     time_limit: Number(document.getElementById("timeLimit").value),
     selected_models: checkedValues("modelsBox"),
     selected_feature_bank: checkedValues("featureBankBox"),
+    split_mode: document.getElementById("splitMode").value,
+    test_ratio: Number(document.getElementById("testRatioRange").value),
   };
 }
 
@@ -316,6 +337,9 @@ async function startTrainingPolling() {
   }, 1500);
 }
 
+document.getElementById("testRatioRange").addEventListener("input", updateTestRatioLabel);
+document.getElementById("splitMode").addEventListener("change", handleSplitModeUI);
+
 document.getElementById("loadBtn").addEventListener("click", async () => {
   try {
     const file = document.getElementById("fileInput").files[0];
@@ -340,6 +364,8 @@ document.getElementById("loadBtn").addEventListener("click", async () => {
       selected_models: ["GBM", "RF"],
       selected_feature_bank: [],
       time_limit: 60,
+      split_mode: "random",
+      test_ratio: 0.2,
     });
     await loadExperiments();
     setActiveTab("dataTab");
@@ -476,6 +502,17 @@ document.getElementById("ctxSetTarget").addEventListener("click", async () => {
   }
 });
 
+document.getElementById("ctxSetTime").addEventListener("click", async () => {
+  try {
+    if (!selectedColumn) return;
+    const data = await api("/api/set-time-column", "POST", { column: selectedColumn });
+    renderPreviewTable(data.columns, data.preview);
+    hideContextMenu();
+  } catch (err) {
+    alert(err.message);
+  }
+});
+
 document.getElementById("ctxDisable").addEventListener("click", async () => {
   try {
     if (!selectedColumn) return;
@@ -490,5 +527,6 @@ document.getElementById("ctxDisable").addEventListener("click", async () => {
 document.addEventListener("click", hideContextMenu);
 window.addEventListener("load", () => {
   initTabs();
+  updateTestRatioLabel();
   refreshState();
 });

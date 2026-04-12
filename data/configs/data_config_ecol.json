@@ -1,0 +1,8 @@
+{
+  "oryginal_data_path": "/Users/jeremiasz/praca/automl-demo/ml_dashboard/data/uploads/modeling_data.parquet",
+  "y_column": "Overall_Assessment",
+  "disabled_features": [
+    "Lab_Number"
+  ],
+  "feature_bank": []
+}
