@@ -4,7 +4,6 @@ let selectedColumn = null;
 let experiments = [];
 let selectedLeaderboardModels = [];
 let trainingPollTimer = null;
-let lastCompletedExperimentId = null;
 
 async function api(url, method = "GET", body = null, isForm = false) {
   const options = { method };
@@ -61,7 +60,7 @@ function updateTestRatioLabel() {
 
 function handleSplitModeUI() {
   const splitMode = document.getElementById("splitMode").value;
-  const hasTimeColumn = currentColumns.some(c => c.role === "TIME");
+  const hasTimeColumn = currentColumns.some(c => (c.properties || []).includes("Time"));
   if (splitMode === "time" && !hasTimeColumn) {
     alert("To use time split, first mark one column as TIME.");
     document.getElementById("splitMode").value = "random";
@@ -87,6 +86,43 @@ function applyTrainingConfigToUI(trainingConfig) {
   });
 }
 
+function applyDatasetStateToUI(dataset) {
+  document.getElementById("mlParsingCheckbox").checked = !!dataset?.ml_parsing_enabled;
+}
+
+function renderSummary(summary) {
+  const shapeText = document.getElementById("dataShapeText");
+  const columnTypeSummaryText = document.getElementById("columnTypeSummaryText");
+
+  if (!summary) {
+    shapeText.textContent = "-";
+    columnTypeSummaryText.textContent = "-";
+    return;
+  }
+
+  const rows = summary.shape?.rows ?? "-";
+  const cols = summary.shape?.cols ?? "-";
+  shapeText.textContent = `${rows} rows × ${cols} columns`;
+
+  const tc = summary.type_counts || {};
+  columnTypeSummaryText.textContent =
+    `Numerical: ${tc.numerical ?? 0} | ` +
+    `Categorical: ${tc.categorical ?? 0} | ` +
+    `Time: ${tc.time ?? 0} | ` +
+    `Disabled: ${tc.disabled ?? 0} | ` +
+    `Preprocessed: ${tc.preprocessed ?? 0} | ` +
+    `Computed: ${tc.computed ?? 0}`;
+}
+
+function setMlParsingStatus(text) {
+  document.getElementById("mlParsingStatusText").textContent = text;
+}
+
+function propertyClass(prop) {
+  const p = prop.toLowerCase();
+  return `prop-${p}`;
+}
+
 function renderPreviewTable(columns, rows) {
   currentColumns = columns || [];
   currentPreview = rows || [];
@@ -98,20 +134,19 @@ function renderPreviewTable(columns, rows) {
 
   if (!columns.length || !rows.length) {
     wrap.innerHTML = "<p>No data loaded.</p>";
+    renderFilterColumnOptions([]);
     return;
   }
 
   const headerHtml = columns.map(col => {
-    let cls = "";
-    if (col.color === "yellow") cls = "col-yellow";
-    else if (col.color === "red") cls = "col-red";
-    else if (col.color === "purple") cls = "col-purple";
-    else if (col.origin === "computed") cls = "col-blue";
+    const badges = (col.properties || []).map(
+      p => `<span class="prop-badge ${propertyClass(p)}">${p}</span>`
+    ).join("");
 
-    return `<th class="${cls}" data-col="${col.name}">
-      ${col.name}<br>
-      <small>${col.role}</small><br>
-      <small>${col.origin}</small>
+    return `<th data-col="${col.name}">
+      <div class="header-title">${col.name}</div>
+      <div class="prop-badges">${badges}</div>
+      <div><small>${col.dtype || ""}</small></div>
     </th>`;
   }).join("");
 
@@ -143,7 +178,79 @@ function renderPreviewTable(columns, rows) {
     });
   });
 
+  renderFilterColumnOptions(columns);
   handleSplitModeUI();
+}
+
+function renderFilterColumnOptions(columns) {
+  const select = document.getElementById("filterColumnSelect");
+  const currentValue = select.value;
+
+  const categoricalColumns = columns.filter(c =>
+    (c.properties || []).includes("Categorical") &&
+    !(c.properties || []).includes("Y") &&
+    !(c.properties || []).includes("Disabled") &&
+    !(c.properties || []).includes("Time")
+  );
+
+  select.innerHTML = categoricalColumns.map(c =>
+    `<option value="${c.name}">${c.name}</option>`
+  ).join("");
+
+  if (currentValue && categoricalColumns.some(c => c.name === currentValue)) {
+    select.value = currentValue;
+  }
+}
+
+function renderFilterValues(values, selected = []) {
+  const box = document.getElementById("filterValuesBox");
+
+  if (!values || !values.length) {
+    box.innerHTML = "<div class='hint'>No values available.</div>";
+    return;
+  }
+
+  box.innerHTML = values.map(v => `
+    <div class="filter-value-item">
+      <label><input type="checkbox" class="filter-value-checkbox" value="${escapeHtml(v)}" ${selected.includes(v) ? "checked" : ""}> ${escapeHtml(v)}</label>
+    </div>
+  `).join("");
+}
+
+function getSelectedFilterValues() {
+  return Array.from(document.querySelectorAll(".filter-value-checkbox:checked")).map(x => x.value);
+}
+
+function renderActiveFilters(filters) {
+  const box = document.getElementById("activeFiltersBox");
+  if (!filters || !filters.length) {
+    box.textContent = "None";
+    return;
+  }
+
+  box.innerHTML = filters.map(f => {
+    const vals = (f.values || []).join(", ");
+    return `
+      <div class="row-inline space-top">
+        <span><strong>${escapeHtml(f.column)}</strong> in [${escapeHtml(vals)}]</span>
+        <button class="remove-filter-btn" data-column="${escapeHtml(f.column)}">Remove</button>
+      </div>
+    `;
+  }).join("");
+
+  document.querySelectorAll(".remove-filter-btn").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      try {
+        const data = await api("/api/remove-filter", "POST", { column: btn.dataset.column });
+        renderPreviewTable(data.columns, data.preview);
+        renderActiveFilters(data.dataset.filters || []);
+        applyDatasetStateToUI(data.dataset || {});
+        renderSummary(data.summary || null);
+      } catch (err) {
+        alert(err.message);
+      }
+    });
+  });
 }
 
 function renderLeaderboard(rows) {
@@ -238,6 +345,15 @@ function hideContextMenu() {
   document.getElementById("contextMenu").classList.add("hidden");
 }
 
+function escapeHtml(s) {
+  return String(s)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#039;");
+}
+
 async function refreshState() {
   const state = await api("/api/state");
 
@@ -248,6 +364,10 @@ async function refreshState() {
 
   renderPreviewTable(state.columns || [], state.preview || []);
   applyTrainingConfigToUI(state.training_config || {});
+  applyDatasetStateToUI(state.dataset || {});
+  renderActiveFilters(state.dataset?.filters || []);
+  renderSummary(state.summary || null);
+  setMlParsingStatus("idle");
   setTrainingStatus(state.training_job || {});
   await loadExperiments();
 }
@@ -321,7 +441,6 @@ async function startTrainingPolling() {
         trainingPollTimer = null;
 
         if (job.status === "completed" && job.experiment_id) {
-          lastCompletedExperimentId = job.experiment_id;
           await loadExperiments(job.experiment_id);
           await loadExperimentIntoAnalysis(job.experiment_id);
           setActiveTab("analysisTab");
@@ -337,8 +456,60 @@ async function startTrainingPolling() {
   }, 1500);
 }
 
+async function loadFilterValuesForSelectedColumn() {
+  const column = document.getElementById("filterColumnSelect").value;
+  if (!column) {
+    renderFilterValues([]);
+    return;
+  }
+
+  const data = await api(`/api/filter-values?column=${encodeURIComponent(column)}`);
+  renderFilterValues(data.values || []);
+}
+
 document.getElementById("testRatioRange").addEventListener("input", updateTestRatioLabel);
 document.getElementById("splitMode").addEventListener("change", handleSplitModeUI);
+document.getElementById("filterColumnSelect").addEventListener("change", loadFilterValuesForSelectedColumn);
+document.getElementById("loadFilterValuesBtn").addEventListener("click", loadFilterValuesForSelectedColumn);
+
+document.getElementById("applyFilterBtn").addEventListener("click", async () => {
+  try {
+    const column = document.getElementById("filterColumnSelect").value;
+    if (!column) {
+      alert("Choose a categorical column first.");
+      return;
+    }
+    const values = getSelectedFilterValues();
+    if (!values.length) {
+      alert("Choose at least one category.");
+      return;
+    }
+
+    const data = await api("/api/add-filter", "POST", { column, values });
+    renderPreviewTable(data.columns, data.preview);
+    renderActiveFilters(data.dataset.filters || []);
+    applyDatasetStateToUI(data.dataset || {});
+    renderSummary(data.summary || null);
+  } catch (err) {
+    alert(err.message);
+  }
+});
+
+document.getElementById("applyPreprocessingBtn").addEventListener("click", async () => {
+  try {
+    const enabled = document.getElementById("mlParsingCheckbox").checked;
+    setMlParsingStatus("running");
+    const data = await api("/api/set-ml-parsing", "POST", { enabled });
+    renderPreviewTable(data.columns, data.preview);
+    renderActiveFilters(data.dataset?.filters || []);
+    applyDatasetStateToUI(data.dataset || {});
+    renderSummary(data.summary || null);
+    setMlParsingStatus("complete");
+  } catch (err) {
+    setMlParsingStatus("failed");
+    alert(err.message);
+  }
+});
 
 document.getElementById("loadBtn").addEventListener("click", async () => {
   try {
@@ -353,20 +524,16 @@ document.getElementById("loadBtn").addEventListener("click", async () => {
 
     const data = await api("/api/load", "POST", form, true);
     renderPreviewTable(data.columns, data.preview);
+    renderActiveFilters(data.dataset?.filters || []);
+    renderSummary(data.summary || null);
     renderLeaderboard([]);
     renderAnalysis([]);
     setTrainingStatus({ status: "idle", current_model: null, message: "Dataset loaded.", leaderboard_csv_path: null });
+    setMlParsingStatus("idle");
     selectedLeaderboardModels = [];
     renderSelectedModels();
-    applyTrainingConfigToUI({
-      task_type: "classification",
-      eval_metric: "",
-      selected_models: ["GBM", "RF"],
-      selected_feature_bank: [],
-      time_limit: 60,
-      split_mode: "random",
-      test_ratio: 0.2,
-    });
+    applyTrainingConfigToUI(data.training_config || {});
+    applyDatasetStateToUI(data.dataset || {});
     await loadExperiments();
     setActiveTab("dataTab");
   } catch (err) {
@@ -388,6 +555,10 @@ document.getElementById("loadConfigBtn").addEventListener("click", async () => {
     const data = await api("/api/load-data-config", "POST", form, true);
     renderPreviewTable(data.columns, data.preview);
     applyTrainingConfigToUI(data.training_config || {});
+    applyDatasetStateToUI(data.dataset || {});
+    renderActiveFilters(data.dataset?.filters || []);
+    renderSummary(data.summary || null);
+    setMlParsingStatus(data.dataset?.ml_parsing_enabled ? "complete" : "idle");
     setActiveTab("dataTab");
     alert("Config loaded.");
   } catch (err) {
@@ -416,6 +587,9 @@ document.getElementById("computeFeaturesBtn").addEventListener("click", async ()
     });
 
     renderPreviewTable(data.columns, data.preview);
+    renderActiveFilters(data.dataset?.filters || []);
+    applyDatasetStateToUI(data.dataset || {});
+    renderSummary(data.summary || null);
     setActiveTab("dataTab");
   } catch (err) {
     alert(err.message);
@@ -496,6 +670,9 @@ document.getElementById("ctxSetTarget").addEventListener("click", async () => {
     if (!selectedColumn) return;
     const data = await api("/api/set-target", "POST", { column: selectedColumn });
     renderPreviewTable(data.columns, data.preview);
+    renderActiveFilters(data.dataset?.filters || []);
+    applyDatasetStateToUI(data.dataset || {});
+    renderSummary(data.summary || null);
     hideContextMenu();
   } catch (err) {
     alert(err.message);
@@ -507,6 +684,9 @@ document.getElementById("ctxSetTime").addEventListener("click", async () => {
     if (!selectedColumn) return;
     const data = await api("/api/set-time-column", "POST", { column: selectedColumn });
     renderPreviewTable(data.columns, data.preview);
+    renderActiveFilters(data.dataset?.filters || []);
+    applyDatasetStateToUI(data.dataset || {});
+    renderSummary(data.summary || null);
     hideContextMenu();
   } catch (err) {
     alert(err.message);
@@ -518,6 +698,51 @@ document.getElementById("ctxDisable").addEventListener("click", async () => {
     if (!selectedColumn) return;
     const data = await api("/api/toggle-disabled", "POST", { column: selectedColumn });
     renderPreviewTable(data.columns, data.preview);
+    renderActiveFilters(data.dataset?.filters || []);
+    applyDatasetStateToUI(data.dataset || {});
+    renderSummary(data.summary || null);
+    hideContextMenu();
+  } catch (err) {
+    alert(err.message);
+  }
+});
+
+document.getElementById("ctxSetCategorical").addEventListener("click", async () => {
+  try {
+    if (!selectedColumn) return;
+    const data = await api("/api/set-column-type", "POST", { column: selectedColumn, override: "categorical" });
+    renderPreviewTable(data.columns, data.preview);
+    renderActiveFilters(data.dataset?.filters || []);
+    applyDatasetStateToUI(data.dataset || {});
+    renderSummary(data.summary || null);
+    hideContextMenu();
+  } catch (err) {
+    alert(err.message);
+  }
+});
+
+document.getElementById("ctxSetNumerical").addEventListener("click", async () => {
+  try {
+    if (!selectedColumn) return;
+    const data = await api("/api/set-column-type", "POST", { column: selectedColumn, override: "numerical" });
+    renderPreviewTable(data.columns, data.preview);
+    renderActiveFilters(data.dataset?.filters || []);
+    applyDatasetStateToUI(data.dataset || {});
+    renderSummary(data.summary || null);
+    hideContextMenu();
+  } catch (err) {
+    alert(err.message);
+  }
+});
+
+document.getElementById("ctxClearType").addEventListener("click", async () => {
+  try {
+    if (!selectedColumn) return;
+    const data = await api("/api/clear-column-type", "POST", { column: selectedColumn });
+    renderPreviewTable(data.columns, data.preview);
+    renderActiveFilters(data.dataset?.filters || []);
+    applyDatasetStateToUI(data.dataset || {});
+    renderSummary(data.summary || null);
     hideContextMenu();
   } catch (err) {
     alert(err.message);

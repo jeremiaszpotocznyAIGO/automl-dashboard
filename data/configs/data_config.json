@@ -3,10 +3,22 @@
   "y_column": "Overall_Assessment",
   "time_column": "Sample_Collection_Date",
   "disabled_features": [
-    "Lab_Number",
-    "Is_Feng"
+    "Is_Feng",
+    "Overall_Interpretation"
   ],
   "feature_bank": [],
   "split_mode": "time",
-  "test_ratio": 0.5
+  "test_ratio": 0.15,
+  "column_type_overrides": {
+    "Sample_Collection_Date": "categorical"
+  },
+  "filters": [
+    {
+      "column": "Device_Type",
+      "type": "categorical_in",
+      "values": [
+        "Sil"
+      ]
+    }
+  ]
 }

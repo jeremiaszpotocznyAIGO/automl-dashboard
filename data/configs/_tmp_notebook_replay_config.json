@@ -1,0 +1,22 @@
+{
+  "oryginal_data_path": "/Users/jeremiasz/praca/automl-demo/ml_dashboard/data/uploads/modeling_data.parquet",
+  "y_column": "Overall_Assessment",
+  "time_column": "Sample_Collection_Date",
+  "disabled_features": [
+    "Is_Feng",
+    "Overall_Interpretation"
+  ],
+  "feature_bank": [],
+  "split_mode": "time",
+  "test_ratio": 0.15,
+  "column_type_overrides": {},
+  "filters": [
+    {
+      "column": "Device_Type",
+      "type": "categorical_in",
+      "values": [
+        "Sil"
+      ]
+    }
+  ]
+}

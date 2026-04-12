@@ -26,6 +26,10 @@
         </div>
         <p class="hint">Supported: CSV, Excel, Parquet</p>
 
+        <div id="dataShapeBox" class="status-box compact-status">
+          <div><strong>Loaded shape:</strong> <span id="dataShapeText">-</span></div>
+        </div>
+
         <div class="row-inline space-top">
           <label for="configFileInput">Load config:</label>
           <input type="file" id="configFileInput" accept=".json" />
@@ -38,7 +42,39 @@
           <button id="saveDataConfigBtn">Save data config</button>
         </div>
 
-        <h3 class="space-top">Feature bank</h3>
+        <h3 class="space-top">Filtering</h3>
+        <div class="grid">
+          <div>
+            <label for="filterColumnSelect">Categorical column</label>
+            <select id="filterColumnSelect"></select>
+          </div>
+          <div>
+            <label>Categories</label>
+            <div id="filterValuesBox" class="filter-values-box"></div>
+          </div>
+        </div>
+        <div class="row-inline">
+          <button id="loadFilterValuesBtn">Load categories</button>
+          <button id="applyFilterBtn">Apply filter</button>
+        </div>
+
+        <h4 class="space-top">Active filters</h4>
+        <div id="activeFiltersBox" class="selected-models-box">None</div>
+
+        <h3 class="space-top">Preprocessing</h3>
+        <div class="row-inline">
+          <label><input type="checkbox" id="mlParsingCheckbox"> ML-parsing</label>
+          <button id="applyPreprocessingBtn">Apply preprocessing</button>
+        </div>
+        <p class="hint">ML-parsing converts mostly numeric-looking columns to numeric and sets unparseable values to NaN.</p>
+
+        <div id="preprocessingStatusBox" class="status-box compact-status">
+          <div><strong>ML-parsing status:</strong> <span id="mlParsingStatusText">idle</span></div>
+          <div><strong>Column summary:</strong></div>
+          <div id="columnTypeSummaryText">-</div>
+        </div>
+
+        <h3 class="space-top">Feature engineering</h3>
         <div id="featureBankBox" class="checkbox-row">
           <label><input type="checkbox" value="mean"> mean</label>
           <label><input type="checkbox" value="min"> min</label>
@@ -66,14 +102,7 @@
         </div>
 
         <h3 class="space-top">Data preview</h3>
-        <p class="hint">Right-click a column header: set as Y, set as TIME, or disable feature.</p>
-        <div class="legend">
-          <span class="badge yellow">Y / target</span>
-          <span class="badge purple">time column</span>
-          <span class="badge red">disabled</span>
-          <span class="badge blue">computed feature</span>
-          <span class="badge">default X</span>
-        </div>
+        <p class="hint">Right-click a column header to set properties. Columns show structural role, type hint, and origin.</p>
         <div id="tableWrap"></div>
       </div>
     </section>
@@ -160,7 +189,11 @@
   <div id="contextMenu" class="context-menu hidden">
     <button id="ctxSetTarget">Set as Y</button>
     <button id="ctxSetTime">Set as TIME</button>
-    <button id="ctxDisable">Disable feature</button>
+    <button id="ctxDisable">Toggle disable</button>
+    <hr />
+    <button id="ctxSetCategorical">Set as categorical</button>
+    <button id="ctxSetNumerical">Set as numerical</button>
+    <button id="ctxClearType">Clear type override</button>
   </div>
 
   <script src="/static/app.js"></script>

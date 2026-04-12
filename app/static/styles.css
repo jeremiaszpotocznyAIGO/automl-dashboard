@@ -61,7 +61,7 @@ body {
   margin-bottom: 16px;
 }
 
-h1, h2, h3 {
+h1, h2, h3, h4 {
   margin-top: 0;
 }
 
@@ -110,34 +110,6 @@ button {
   font-size: 13px;
 }
 
-.legend {
-  margin-bottom: 10px;
-}
-
-.badge {
-  display: inline-block;
-  padding: 4px 8px;
-  border: 1px solid #999;
-  margin-right: 6px;
-  background: #fff;
-}
-
-.badge.yellow {
-  background: #fff4a3;
-}
-
-.badge.red {
-  background: #ffc9c9;
-}
-
-.badge.blue {
-  background: #d8ebff;
-}
-
-.badge.purple {
-  background: #ead8ff;
-}
-
 .table-scroll {
   overflow-x: auto;
   overflow-y: auto;
@@ -166,22 +138,7 @@ th {
   top: 0;
   background: #fff;
   z-index: 2;
-}
-
-th.col-yellow {
-  background: #fff4a3;
-}
-
-th.col-red {
-  background: #ffc9c9;
-}
-
-th.col-blue {
-  background: #d8ebff;
-}
-
-th.col-purple {
-  background: #ead8ff;
+  min-width: 180px;
 }
 
 tr.selected-row {
@@ -194,7 +151,7 @@ tr.selected-row {
   border: 1px solid #bbb;
   box-shadow: 0 2px 8px rgba(0,0,0,0.15);
   z-index: 9999;
-  min-width: 150px;
+  min-width: 180px;
 }
 
 .context-menu button {
@@ -208,6 +165,12 @@ tr.selected-row {
 
 .context-menu button:hover {
   background: #f0f0f0;
+}
+
+.context-menu hr {
+  margin: 4px 0;
+  border: 0;
+  border-top: 1px solid #e0e0e0;
 }
 
 .hidden {
@@ -231,4 +194,72 @@ tr.selected-row {
 
 .modeling-status {
   line-height: 1.8;
+}
+
+.header-title {
+  font-weight: bold;
+  margin-bottom: 6px;
+}
+
+.prop-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.prop-badge {
+  display: inline-block;
+  padding: 2px 6px;
+  border-radius: 10px;
+  font-size: 11px;
+  border: 1px solid #bbb;
+  background: #f8f8f8;
+}
+
+.prop-badge.prop-x {
+  background: #f3f3f3;
+}
+
+.prop-badge.prop-y {
+  background: #fff4a3;
+}
+
+.prop-badge.prop-time {
+  background: #ead8ff;
+}
+
+.prop-badge.prop-disabled {
+  background: #ffc9c9;
+}
+
+.prop-badge.prop-computed {
+  background: #d8ebff;
+}
+
+.prop-badge.prop-preprocessed {
+  background: #e5f5df;
+}
+
+.prop-badge.prop-raw {
+  background: #f3f3f3;
+}
+
+.prop-badge.prop-categorical {
+  background: #dff7df;
+}
+
+.prop-badge.prop-numerical {
+  background: #ffe7c2;
+}
+
+.filter-values-box {
+  max-height: 180px;
+  overflow-y: auto;
+  border: 1px solid #ddd;
+  padding: 8px;
+  background: #fafafa;
+}
+
+.filter-value-item {
+  margin-bottom: 6px;
 }

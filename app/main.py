@@ -2,7 +2,7 @@ from pathlib import Path
 from typing import Any, Dict
 
 import pandas as pd
-from fastapi import FastAPI, File, HTTPException, UploadFile, Request
+from fastapi import FastAPI, File, HTTPException, UploadFile, Request, Query
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -33,6 +33,61 @@ shap_explainer = SHAPExplainer()
 perm_explainer = PermutationExplainer()
 
 
+def _training_config_payload():
+    return {
+        "task_type": session.training_config.task_type,
+        "eval_metric": session.training_config.eval_metric,
+        "selected_models": session.training_config.selected_models,
+        "selected_feature_bank": session.training_config.selected_feature_bank,
+        "time_limit": session.training_config.time_limit,
+        "split_mode": session.training_config.split_mode,
+        "test_ratio": session.training_config.test_ratio,
+    }
+
+
+def _dataset_summary_payload():
+    session.ensure_data()
+    rows, cols = session.df.shape
+
+    type_counts = {
+        "numerical": 0,
+        "categorical": 0,
+        "time": 0,
+        "disabled": 0,
+        "computed": 0,
+        "preprocessed": 0,
+        "y": 0,
+        "x": 0,
+    }
+
+    for col in session.column_states():
+        props = set(col.get("properties", []))
+        if "Numerical" in props:
+            type_counts["numerical"] += 1
+        if "Categorical" in props:
+            type_counts["categorical"] += 1
+        if "Time" in props:
+            type_counts["time"] += 1
+        if "Disabled" in props:
+            type_counts["disabled"] += 1
+        if "Computed" in props:
+            type_counts["computed"] += 1
+        if "Preprocessed" in props:
+            type_counts["preprocessed"] += 1
+        if "Y" in props:
+            type_counts["y"] += 1
+        if "X" in props:
+            type_counts["x"] += 1
+
+    return {
+        "shape": {
+            "rows": int(rows),
+            "cols": int(cols),
+        },
+        "type_counts": type_counts,
+    }
+
+
 @app.get("/", response_class=HTMLResponse)
 def index(request: Request):
     return templates.TemplateResponse(
@@ -57,6 +112,8 @@ async def load_data(file: UploadFile = File(...)):
             "dataset": session.dataset_state.as_dict(),
             "columns": session.column_states(),
             "preview": session.preview(20),
+            "training_config": _training_config_payload(),
+            "summary": _dataset_summary_payload(),
         }
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -70,15 +127,10 @@ def get_state():
             "dataset": session.dataset_state.as_dict(),
             "columns": session.column_states(),
             "preview": session.preview(20),
-            "training_config": {
-                "task_type": session.training_config.task_type,
-                "eval_metric": session.training_config.eval_metric,
-                "selected_models": session.training_config.selected_models,
-                "selected_feature_bank": session.training_config.selected_feature_bank,
-                "time_limit": session.training_config.time_limit,
-            },
+            "training_config": _training_config_payload(),
             "experiments": [exp.as_dict() for exp in session.experiments.values()],
             "training_job": session.training_job.as_dict(),
+            "summary": _dataset_summary_payload(),
         }
     except Exception as e:
         return {
@@ -96,6 +148,23 @@ async def set_target(payload: Dict[str, Any]):
             "status": "ok",
             "columns": session.column_states(),
             "preview": session.preview(20),
+            "dataset": session.dataset_state.as_dict(),
+            "summary": _dataset_summary_payload(),
+        }
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/set-time-column")
+async def set_time_column(payload: Dict[str, Any]):
+    try:
+        session.set_time_column(payload.get("column"))
+        return {
+            "status": "ok",
+            "columns": session.column_states(),
+            "preview": session.preview(20),
+            "dataset": session.dataset_state.as_dict(),
+            "summary": _dataset_summary_payload(),
         }
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -109,18 +178,93 @@ async def toggle_disabled(payload: Dict[str, Any]):
             "status": "ok",
             "columns": session.column_states(),
             "preview": session.preview(20),
+            "dataset": session.dataset_state.as_dict(),
+            "summary": _dataset_summary_payload(),
         }
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
-    
-@app.post("/api/set-time-column")
-async def set_time_column(payload: Dict[str, Any]):
+
+
+@app.post("/api/set-column-type")
+async def set_column_type(payload: Dict[str, Any]):
     try:
-        session.set_time_column(payload["column"])
+        session.set_column_type_override(payload["column"], payload["override"])
         return {
             "status": "ok",
             "columns": session.column_states(),
             "preview": session.preview(20),
+            "dataset": session.dataset_state.as_dict(),
+            "summary": _dataset_summary_payload(),
+        }
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/clear-column-type")
+async def clear_column_type(payload: Dict[str, Any]):
+    try:
+        session.clear_column_type_override(payload["column"])
+        return {
+            "status": "ok",
+            "columns": session.column_states(),
+            "preview": session.preview(20),
+            "dataset": session.dataset_state.as_dict(),
+            "summary": _dataset_summary_payload(),
+        }
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/set-ml-parsing")
+async def set_ml_parsing(payload: Dict[str, Any]):
+    try:
+        session.set_ml_parsing_enabled(bool(payload.get("enabled", False)))
+        return {
+            "status": "ok",
+            "columns": session.column_states(),
+            "preview": session.preview(20),
+            "dataset": session.dataset_state.as_dict(),
+            "training_config": _training_config_payload(),
+            "summary": _dataset_summary_payload(),
+        }
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/api/filter-values")
+def get_filter_values(column: str = Query(...)):
+    try:
+        values = session.get_filter_values(column)
+        return {"status": "ok", "column": column, "values": values}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/add-filter")
+async def add_filter(payload: Dict[str, Any]):
+    try:
+        session.add_filter(payload["column"], payload.get("values", []))
+        return {
+            "status": "ok",
+            "columns": session.column_states(),
+            "preview": session.preview(20),
+            "dataset": session.dataset_state.as_dict(),
+            "summary": _dataset_summary_payload(),
+        }
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/remove-filter")
+async def remove_filter(payload: Dict[str, Any]):
+    try:
+        session.remove_filter(payload["column"])
+        return {
+            "status": "ok",
+            "columns": session.column_states(),
+            "preview": session.preview(20),
+            "dataset": session.dataset_state.as_dict(),
+            "summary": _dataset_summary_payload(),
         }
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -168,9 +312,8 @@ async def compute_features(payload: Dict[str, Any]):
             "columns": session.column_states(),
             "preview": session.preview(20),
             "dataset": session.dataset_state.as_dict(),
-            "training_config": {
-                "selected_feature_bank": session.training_config.selected_feature_bank
-            },
+            "training_config": _training_config_payload(),
+            "summary": _dataset_summary_payload(),
         }
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -209,13 +352,8 @@ async def load_data_config(file: UploadFile = File(...)):
             "dataset": session.dataset_state.as_dict(),
             "columns": session.column_states(),
             "preview": session.preview(20),
-            "training_config": {
-                "task_type": session.training_config.task_type,
-                "eval_metric": session.training_config.eval_metric,
-                "selected_models": session.training_config.selected_models,
-                "selected_feature_bank": session.training_config.selected_feature_bank,
-                "time_limit": session.training_config.time_limit,
-            },
+            "training_config": _training_config_payload(),
+            "summary": _dataset_summary_payload(),
         }
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))

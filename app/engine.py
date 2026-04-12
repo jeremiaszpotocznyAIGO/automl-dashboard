@@ -4,6 +4,7 @@ from dataclasses import dataclass, field, asdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Literal
 import json
+import re
 import threading
 
 import numpy as np
@@ -15,6 +16,7 @@ from autogluon.tabular import TabularPredictor
 
 TaskType = Literal["classification", "regression"]
 SplitMode = Literal["random", "time"]
+ColumnTypeOverride = Literal["categorical", "numerical"]
 
 
 # --------------------------------------------------
@@ -30,6 +32,10 @@ class DatasetState:
     time_column: Optional[str] = None
     disabled_columns: List[str] = field(default_factory=list)
     computed_feature_columns: List[str] = field(default_factory=list)
+    column_type_overrides: Dict[str, str] = field(default_factory=dict)
+    filters: List[Dict[str, Any]] = field(default_factory=list)
+    ml_parsing_enabled: bool = False
+    preprocessed_columns: Dict[str, str] = field(default_factory=dict)  # {"col": "numerical"}
 
     def as_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -202,6 +208,10 @@ class SessionState:
             time_column=None,
             disabled_columns=[],
             computed_feature_columns=[],
+            column_type_overrides={},
+            filters=[],
+            ml_parsing_enabled=False,
+            preprocessed_columns={},
         )
 
         self.training_config = TrainingConfig()
@@ -210,30 +220,40 @@ class SessionState:
         self.ensure_data()
         self.dataset_state.columns = list(self.df.columns)
 
+    def _rebuild_working_dataframe(self):
+        self.apply_feature_bank_from_raw(self.training_config.selected_feature_bank)
+
     def set_target(self, column: str):
         self.ensure_data()
-        if column not in self.df.columns and column not in self.raw_df.columns:
+        if column not in self.raw_df.columns:
             raise ValueError(f"Column not found: {column}")
         self.dataset_state.target_column = column
         if column in self.dataset_state.disabled_columns:
             self.dataset_state.disabled_columns.remove(column)
+        self._rebuild_working_dataframe()
 
     def set_time_column(self, column: Optional[str]):
         self.ensure_data()
+
         if column is None or column == "":
             self.dataset_state.time_column = None
             if self.training_config.split_mode == "time":
                 self.training_config.split_mode = "random"
+            self._rebuild_working_dataframe()
             return
 
-        if column not in self.df.columns and column not in self.raw_df.columns:
+        if column not in self.raw_df.columns:
             raise ValueError(f"Column not found: {column}")
         if self.dataset_state.target_column == column:
             raise ValueError("Time column cannot be the same as target column.")
         if column in self.dataset_state.disabled_columns:
             self.dataset_state.disabled_columns.remove(column)
 
+        # time is its own type domain
+        self.dataset_state.column_type_overrides.pop(column, None)
+
         self.dataset_state.time_column = column
+        self._rebuild_working_dataframe()
 
     def toggle_disabled(self, column: str):
         self.ensure_data()
@@ -249,11 +269,195 @@ class SessionState:
         else:
             self.dataset_state.disabled_columns.append(column)
 
+        self._rebuild_working_dataframe()
+
+    def set_column_type_override(self, column: str, override: ColumnTypeOverride):
+        self.ensure_data()
+        if column not in self.raw_df.columns:
+            raise ValueError(f"Column not found: {column}")
+        if override not in {"categorical", "numerical"}:
+            raise ValueError("override must be 'categorical' or 'numerical'")
+        if self.dataset_state.time_column == column:
+            raise ValueError("Time column cannot be manually set as categorical or numerical.")
+
+        self.dataset_state.column_type_overrides[column] = override
+        self._rebuild_working_dataframe()
+
+    def clear_column_type_override(self, column: str):
+        self.ensure_data()
+        self.dataset_state.column_type_overrides.pop(column, None)
+        self._rebuild_working_dataframe()
+
+    def set_ml_parsing_enabled(self, enabled: bool):
+        self.ensure_data()
+        self.dataset_state.ml_parsing_enabled = bool(enabled)
+        self._rebuild_working_dataframe()
+
+    def add_filter(self, column: str, values: List[str]):
+        self.ensure_data()
+        if column not in self.raw_df.columns:
+            raise ValueError(f"Column not found: {column}")
+        if not values:
+            raise ValueError("No filter values provided.")
+
+        filt = {
+            "column": column,
+            "type": "categorical_in",
+            "values": [str(v) for v in values],
+        }
+
+        replaced = False
+        new_filters = []
+        for existing in self.dataset_state.filters:
+            if existing.get("column") == column:
+                new_filters.append(filt)
+                replaced = True
+            else:
+                new_filters.append(existing)
+
+        if not replaced:
+            new_filters.append(filt)
+
+        self.dataset_state.filters = new_filters
+        self._rebuild_working_dataframe()
+
+    def remove_filter(self, column: str):
+        self.ensure_data()
+        self.dataset_state.filters = [
+            f for f in self.dataset_state.filters
+            if f.get("column") != column
+        ]
+        self._rebuild_working_dataframe()
+
+    def get_filtered_raw_df(self, exclude_filter_column: Optional[str] = None) -> pd.DataFrame:
+        self.ensure_data()
+        df = self.raw_df.copy()
+
+        for filt in self.dataset_state.filters:
+            col = filt.get("column")
+            ftype = filt.get("type")
+            vals = filt.get("values", [])
+
+            if col == exclude_filter_column:
+                continue
+
+            if col not in df.columns:
+                continue
+
+            if ftype == "categorical_in":
+                allowed = {str(v) for v in vals}
+                df = df[df[col].astype(str).isin(allowed)].copy()
+
+        return df
+
+    def get_filter_values(self, column: str) -> List[str]:
+        self.ensure_data()
+        if column not in self.raw_df.columns:
+            raise ValueError(f"Column not found: {column}")
+
+        df = self.get_filtered_raw_df(exclude_filter_column=column)
+        values = df[column].dropna().astype(str).unique().tolist()
+        values = sorted(values)
+        return values
+
+    def _ml_parse_numeric_like_columns(self, df: pd.DataFrame) -> tuple[pd.DataFrame, Dict[str, str]]:
+        out = df.copy()
+        affected: Dict[str, str] = {}
+
+        protected = {
+            self.dataset_state.target_column,
+            self.dataset_state.time_column,
+            *self.dataset_state.disabled_columns,
+        }
+
+        for col in out.columns:
+            if col in protected:
+                continue
+            if col in self.dataset_state.column_type_overrides:
+                continue
+            if pd.api.types.is_numeric_dtype(out[col]):
+                continue
+            if pd.api.types.is_datetime64_any_dtype(out[col]):
+                continue
+
+            # allow object, string, and categorical columns
+            if not (
+                pd.api.types.is_object_dtype(out[col]) or
+                pd.api.types.is_string_dtype(out[col]) or
+                str(out[col].dtype) == "category"
+            ):
+                continue
+
+            s = out[col]
+            non_null = s.dropna()
+            if len(non_null) == 0:
+                continue
+
+            s_str = non_null.astype(str).str.strip()
+
+            # Remove common wrappers like >, <, <=, >=, commas, spaces
+            cleaned = (
+                s_str
+                .str.replace(",", "", regex=False)
+                .str.replace(r"^\s*[<>]=?\s*", "", regex=True)
+                .str.replace(r"\s+", "", regex=True)
+            )
+
+            parsed = pd.to_numeric(cleaned, errors="coerce")
+            parse_ratio = parsed.notna().mean()
+
+            # ML-friendly heuristic
+            if parse_ratio >= 0.7:
+                all_str = out[col].astype(str).str.strip()
+                cleaned_all = (
+                    all_str
+                    .str.replace(",", "", regex=False)
+                    .str.replace(r"^\s*[<>]=?\s*", "", regex=True)
+                    .str.replace(r"\s+", "", regex=True)
+                )
+                out[col] = pd.to_numeric(cleaned_all, errors="coerce")
+                affected[col] = "numerical"
+
+        return out, affected
+
+
+    def _apply_preprocessing(self, df: pd.DataFrame) -> pd.DataFrame:
+        out = df.copy()
+        affected: Dict[str, str] = {}
+
+        if self.dataset_state.ml_parsing_enabled:
+            out, affected = self._ml_parse_numeric_like_columns(out)
+
+        self.dataset_state.preprocessed_columns = affected
+        return out
+
+    def _apply_type_overrides(self, df: pd.DataFrame) -> pd.DataFrame:
+        out = df.copy()
+        overrides = self.dataset_state.column_type_overrides
+
+        for col, kind in overrides.items():
+            if col not in out.columns:
+                continue
+
+            if self.dataset_state.time_column == col:
+                continue
+
+            if kind == "categorical":
+                out[col] = out[col].astype("category")
+            elif kind == "numerical":
+                out[col] = pd.to_numeric(out[col], errors="coerce")
+
+        return out
+
     def apply_feature_bank_from_raw(self, selected_features: List[str]):
         self.ensure_data()
 
         selected_features = RowFeatureBank.validate(selected_features)
         self.training_config.selected_feature_bank = selected_features
+
+        base_df = self.get_filtered_raw_df()
+        base_df = self._apply_preprocessing(base_df)
+        base_df = self._apply_type_overrides(base_df)
 
         label = self.dataset_state.target_column
         time_col = self.dataset_state.time_column
@@ -266,7 +470,7 @@ class SessionState:
             exclude_columns.add(time_col)
 
         recomputed = RowFeatureBank.compute_from_base(
-            self.raw_df,
+            base_df,
             selected=selected_features,
             exclude_columns=list(exclude_columns),
         )
@@ -294,6 +498,10 @@ class SessionState:
             if c in effective.columns and c != label and c != time_col
         ]
         effective = effective.drop(columns=drop_cols, errors="ignore")
+
+        # dataframe already went through preprocessing, but manual overrides may still be relevant after recompute
+        effective = self._apply_type_overrides(effective)
+
         return effective
 
     def preview(self, n: int = 20) -> List[Dict[str, Any]]:
@@ -302,40 +510,76 @@ class SessionState:
         safe_df = safe_df.replace({np.nan: None})
         return safe_df.to_dict(orient="records")
 
+    def _infer_type_property(self, col: str) -> Optional[str]:
+        if col == self.dataset_state.time_column:
+            return None
+
+        override = self.dataset_state.column_type_overrides.get(col)
+        if override == "categorical":
+            return "Categorical"
+        if override == "numerical":
+            return "Numerical"
+
+        if col in self.dataset_state.preprocessed_columns:
+            return "Numerical"
+
+        if col in self.df.columns:
+            series = self.df[col]
+        elif col in self.raw_df.columns:
+            series = self.raw_df[col]
+        else:
+            return "Unknown"
+
+        if pd.api.types.is_numeric_dtype(series):
+            return "Numerical"
+
+        return "Categorical"
+
+    def _infer_origin_property(self, col: str) -> str:
+        if col in self.dataset_state.computed_feature_columns:
+            return "Computed"
+        if col in self.dataset_state.preprocessed_columns:
+            return "Preprocessed"
+        return "Raw"
+
     def column_states(self) -> List[Dict[str, Any]]:
         self.ensure_data()
+
         target = self.dataset_state.target_column
         time_col = self.dataset_state.time_column
         disabled = set(self.dataset_state.disabled_columns)
-        computed = set(self.dataset_state.computed_feature_columns)
-        raw = set(self.dataset_state.raw_columns)
 
         out = []
         for c in self.df.columns:
-            role = "X"
-            color = "default"
-            origin = "raw" if c in raw else "computed"
+            props = []
 
+            # structural
             if c == target:
-                role = "Y"
-                color = "yellow"
-            elif c == time_col:
-                role = "TIME"
-                color = "purple"
-            elif c in disabled:
-                role = "DISABLED"
-                color = "red"
-            elif c in computed:
-                role = "X+FB"
+                props.append("Y")
+            else:
+                props.append("X")
+            if c in disabled:
+                props.append("Disabled")
+
+            # type hint
+            if c == time_col:
+                props.append("Time")
+            else:
+                type_prop = self._infer_type_property(c)
+                if type_prop:
+                    props.append(type_prop)
+
+            # origin
+            props.append(self._infer_origin_property(c))
 
             out.append(
                 {
                     "name": c,
-                    "role": role,
-                    "color": color,
-                    "origin": origin,
+                    "properties": props,
+                    "dtype": str(self.df[c].dtype),
                 }
             )
+
         return out
 
     def save_data_config(self, path: str | Path) -> str:
@@ -349,6 +593,10 @@ class SessionState:
             "feature_bank": self.training_config.selected_feature_bank,
             "split_mode": self.training_config.split_mode,
             "test_ratio": self.training_config.test_ratio,
+            "column_type_overrides": self.dataset_state.column_type_overrides,
+            "filters": self.dataset_state.filters,
+            "ml_parsing_enabled": self.dataset_state.ml_parsing_enabled,
+            "preprocessed_columns": self.dataset_state.preprocessed_columns,
         }
 
         path = Path(path)
@@ -368,6 +616,9 @@ class SessionState:
         feature_bank = RowFeatureBank.validate(payload.get("feature_bank", []))
         split_mode = payload.get("split_mode", "random")
         test_ratio = float(payload.get("test_ratio", 0.2))
+        column_type_overrides = payload.get("column_type_overrides", {})
+        filters = payload.get("filters", [])
+        ml_parsing_enabled = bool(payload.get("ml_parsing_enabled", False))
 
         if y_column is not None and y_column not in self.raw_df.columns:
             raise ValueError(f"Configured y_column '{y_column}' is not present in loaded data.")
@@ -391,11 +642,28 @@ class SessionState:
         if split_mode == "time" and not time_column:
             raise ValueError("Config requests time split but no time_column is set.")
 
+        for col, kind in column_type_overrides.items():
+            if col not in self.raw_df.columns:
+                raise ValueError(f"Type override column '{col}' not present in loaded data.")
+            if kind not in {"categorical", "numerical"}:
+                raise ValueError(f"Invalid override '{kind}' for column '{col}'")
+            if time_column == col:
+                raise ValueError(f"Column '{col}' cannot be both time and type-overridden.")
+
+        for filt in filters:
+            col = filt.get("column")
+            if col not in self.raw_df.columns:
+                raise ValueError(f"Filter column '{col}' not present in loaded data.")
+
         self.dataset_state.target_column = y_column
         self.dataset_state.time_column = time_column
         self.dataset_state.disabled_columns = [
             c for c in disabled_features if c != y_column and c != time_column
         ]
+        self.dataset_state.column_type_overrides = dict(column_type_overrides)
+        self.dataset_state.filters = list(filters)
+        self.dataset_state.ml_parsing_enabled = ml_parsing_enabled
+        self.dataset_state.preprocessed_columns = {}
 
         self.training_config.selected_feature_bank = feature_bank
         self.training_config.split_mode = split_mode
@@ -443,7 +711,6 @@ class TrainingEngine:
 
     def _clean_invalid_label_rows(self, df: pd.DataFrame, label: str, task_type: str) -> tuple[pd.DataFrame, int]:
         cleaned = df.copy()
-
         cleaned[label] = cleaned[label].replace([np.inf, -np.inf], np.nan)
 
         if task_type == "regression":
@@ -485,36 +752,24 @@ class TrainingEngine:
             ordered = df.copy()
             raw_order = ordered[time_col]
 
-            # -----------------------------
-            # 1) Best-effort datetime parse
-            # -----------------------------
-            parsed_dt = pd.to_datetime(raw_order, errors="coerce")
+            if raw_order.dtype == "object":
+                raw_order = raw_order.astype(str).str.strip()
 
-            # Use datetime ordering if at least half the column parses successfully
-            # (you can raise this threshold if you want)
+            parsed_dt = pd.to_datetime(raw_order, errors="coerce")
             dt_parse_ratio = parsed_dt.notna().mean()
 
             if dt_parse_ratio >= 0.5:
                 order_key = parsed_dt
-
             else:
-                # -----------------------------
-                # 2) Best-effort numeric parse
-                # -----------------------------
                 parsed_num = pd.to_numeric(raw_order, errors="coerce")
                 num_parse_ratio = parsed_num.notna().mean()
 
                 if num_parse_ratio >= 0.5:
                     order_key = parsed_num
                 else:
-                    # -----------------------------
-                    # 3) Final fallback: raw values
-                    # -----------------------------
                     order_key = raw_order.astype(str)
 
             ordered = ordered.assign(_order_key=order_key)
-
-            # Oldest / smallest values go to train, newest / largest to test
             ordered = (
                 ordered
                 .sort_values(
@@ -535,7 +790,6 @@ class TrainingEngine:
         train_df = shuffled.iloc[:train_size].copy()
         test_df = shuffled.iloc[train_size:].copy()
         return train_df, test_df
-
 
     def _add_failed_row(self, session: SessionState, model_name: str, error_text: str):
         row = {
@@ -602,10 +856,7 @@ class TrainingEngine:
                 prefix = ""
                 if dropped_invalid_labels > 0:
                     prefix += f"Removed {dropped_invalid_labels} invalid-label rows. "
-                prefix += (
-                    f"Split mode: {cfg.split_mode}. "
-                    f"Train rows: {len(train_df)}. Test rows: {len(test_df)}."
-                )
+                prefix += f"Split mode: {cfg.split_mode}. Train rows: {len(train_df)}. Test rows: {len(test_df)}."
                 session.training_job.message = prefix
 
             for model_name in cfg.selected_models:
@@ -613,10 +864,7 @@ class TrainingEngine:
                     prefix = ""
                     if dropped_invalid_labels > 0:
                         prefix += f"Removed {dropped_invalid_labels} invalid-label rows. "
-                    prefix += (
-                        f"Split mode: {cfg.split_mode}. "
-                        f"Train rows: {len(train_df)}. Test rows: {len(test_df)}. "
-                    )
+                    prefix += f"Split mode: {cfg.split_mode}. Train rows: {len(train_df)}. Test rows: {len(test_df)}. "
                     session.training_job.current_model = model_name
                     session.training_job.message = f"{prefix}Training model: {model_name}"
 
@@ -692,10 +940,7 @@ class TrainingEngine:
                         prefix = ""
                         if dropped_invalid_labels > 0:
                             prefix += f"Removed {dropped_invalid_labels} invalid-label rows. "
-                        prefix += (
-                            f"Split mode: {cfg.split_mode}. "
-                            f"Train rows: {len(train_df)}. Test rows: {len(test_df)}. "
-                        )
+                        prefix += f"Split mode: {cfg.split_mode}. Train rows: {len(train_df)}. Test rows: {len(test_df)}. "
                         session.training_job.message = f"{prefix}Finished model: {model_name}"
 
                 except Exception as model_exc:
@@ -705,10 +950,7 @@ class TrainingEngine:
                         prefix = ""
                         if dropped_invalid_labels > 0:
                             prefix += f"Removed {dropped_invalid_labels} invalid-label rows. "
-                        prefix += (
-                            f"Split mode: {cfg.split_mode}. "
-                            f"Train rows: {len(train_df)}. Test rows: {len(test_df)}. "
-                        )
+                        prefix += f"Split mode: {cfg.split_mode}. Train rows: {len(train_df)}. Test rows: {len(test_df)}. "
                         session.training_job.message = f"{prefix}Model failed: {model_name} | {str(model_exc)[:220]}"
 
             if predictor is None or len(trained_model_names) == 0:
