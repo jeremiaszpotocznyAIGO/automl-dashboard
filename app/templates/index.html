@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Minimal AutoML Dashboard</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <nav class="topbar">
+    <div class="topbar-title">Minimal AutoML Dashboard</div>
+    <div class="topbar-tabs">
+      <button class="nav-tab active" data-tab="dataTab">Data</button>
+      <button class="nav-tab" data-tab="modelingTab">Modeling</button>
+      <button class="nav-tab" data-tab="analysisTab">Analysis</button>
+    </div>
+  </nav>
+
+  <div class="container">
+    <section id="dataTab" class="tab-panel active">
+      <div class="panel">
+        <h2>Data</h2>
+
+        <div class="row-inline">
+          <input type="file" id="fileInput" />
+          <button id="loadBtn">Load</button>
+        </div>
+        <p class="hint">Supported: CSV, Excel, Parquet</p>
+
+        <h3>Data preview</h3>
+        <p class="hint">Right-click a column header: set as Y or disable feature.</p>
+        <div class="legend">
+          <span class="badge yellow">Y / target</span>
+          <span class="badge red">disabled</span>
+          <span class="badge blue">computed feature</span>
+          <span class="badge">default X</span>
+        </div>
+        <div id="tableWrap"></div>
+      </div>
+    </section>
+
+    <section id="modelingTab" class="tab-panel">
+      <div class="panel">
+        <h2>Modeling</h2>
+
+        <div class="grid">
+          <div>
+            <label>Task type</label>
+            <select id="taskType">
+              <option value="classification">classification</option>
+              <option value="regression">regression</option>
+            </select>
+          </div>
+
+          <div>
+            <label>Eval metric</label>
+            <input id="evalMetric" placeholder="e.g. log_loss, accuracy, rmse" />
+          </div>
+
+          <div>
+            <label>Time limit (sec)</label>
+            <input id="timeLimit" type="number" value="60" min="10" />
+          </div>
+        </div>
+
+        <h3>Models</h3>
+        <div id="modelsBox" class="checkbox-row">
+          <label><input type="checkbox" value="CAT"> CAT</label>
+          <label><input type="checkbox" value="GBM" checked> GBM</label>
+          <label><input type="checkbox" value="XGB"> XGB</label>
+          <label><input type="checkbox" value="RF" checked> RF</label>
+          <label><input type="checkbox" value="XT"> XT</label>
+          <label><input type="checkbox" value="NN_TORCH"> NN_TORCH</label>
+          <label><input type="checkbox" value="TABM"> TABM</label>
+          <label><input type="checkbox" value="FASTAI"> FASTAI</label>
+        </div>
+
+        <h3>Feature bank</h3>
+        <div id="featureBankBox" class="checkbox-row">
+          <label><input type="checkbox" value="mean"> mean</label>
+          <label><input type="checkbox" value="min"> min</label>
+          <label><input type="checkbox" value="max"> max</label>
+        </div>
+
+        <div class="row-inline">
+          <button id="updatePreviewBtn">Update data in preview</button>
+          <button id="saveConfigBtn">Save config</button>
+          <button id="trainBtn">Train</button>
+        </div>
+
+        <div class="status-box modeling-status">
+          <div><strong>Training status:</strong> <span id="trainingStatus">idle</span></div>
+          <div><strong>Currently training:</strong> <span id="currentTrainingModel">-</span></div>
+          <div><strong>Message:</strong> <span id="trainingMessage">-</span></div>
+          <div><strong>Saved leaderboard:</strong> <span id="leaderboardSavedPath">-</span></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="analysisTab" class="tab-panel">
+      <div class="panel">
+        <h2>Analysis</h2>
+
+        <div class="row-inline">
+          <label for="experimentSelect">Load experiment:</label>
+          <select id="experimentSelect"></select>
+          <button id="loadExperimentBtn">Load experiment</button>
+        </div>
+
+        <div id="leaderboardWrap"></div>
+
+        <h3>Selected leaderboard rows/models</h3>
+        <div id="selectedModelsBox" class="selected-models-box">None</div>
+
+        <div class="row-inline space-top">
+          <label for="explainerType">Explainer:</label>
+          <select id="explainerType">
+            <option value="shap">SHAP</option>
+            <option value="permutation">Permutation</option>
+          </select>
+          <button id="runAnalysisBtn">Run analysis on selected models</button>
+        </div>
+
+        <div id="analysisWrap"></div>
+      </div>
+    </section>
+  </div>
+
+  <div id="contextMenu" class="context-menu hidden">
+    <button id="ctxSetTarget">Set as Y</button>
+    <button id="ctxDisable">Disable feature</button>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

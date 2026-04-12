@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Environments
+.venv/
+venv/
+env/
+
+# Conda / local
+.python-version
+
+# Jupyter
+.ipynb_checkpoints/
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/
+
+# Data / outputs
+outputs/*
+!outputs/.gitkeep
+
+# AutoGluon artifacts
+AutogluonModels/
+
+# Uploaded data cache
+data/uploads/*
+!data/uploads/.gitkeep

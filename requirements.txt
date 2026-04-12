@@ -1,0 +1,10 @@
+fastapi
+uvicorn[standard]
+pandas
+openpyxl
+pyarrow
+autogluon
+scikit-learn
+shap
+python-multipart
+jinja2
