@@ -18,92 +18,133 @@
   <div class="container">
     <section id="dataTab" class="tab-panel active">
       <div class="panel">
-        <h2>Data</h2>
+        <div class="collapsible-section is-open">
+          <button class="section-toggle" type="button" data-target="sectionData">
+            <span class="toggle-icon">▾</span>
+            <span>Data</span>
+          </button>
+          <div id="sectionData" class="section-body">
+            <div class="row-inline">
+              <input type="file" id="fileInput" />
+              <button id="loadBtn">Load data</button>
+            </div>
+            <p class="hint">Supported: CSV, Excel, Parquet</p>
 
-        <div class="row-inline">
-          <input type="file" id="fileInput" />
-          <button id="loadBtn">Load data</button>
-        </div>
-        <p class="hint">Supported: CSV, Excel, Parquet</p>
+            <div id="dataShapeBox" class="status-box compact-status">
+              <div><strong>Loaded shape:</strong> <span id="dataShapeText">-</span></div>
+            </div>
 
-        <div id="dataShapeBox" class="status-box compact-status">
-          <div><strong>Loaded shape:</strong> <span id="dataShapeText">-</span></div>
-        </div>
+            <div class="row-inline space-top">
+              <label for="configFileInput">Load config:</label>
+              <input type="file" id="configFileInput" accept=".json" />
+              <button id="loadConfigBtn">Load config file</button>
+            </div>
 
-        <div class="row-inline space-top">
-          <label for="configFileInput">Load config:</label>
-          <input type="file" id="configFileInput" accept=".json" />
-          <button id="loadConfigBtn">Load config file</button>
-        </div>
-
-        <div class="row-inline space-top">
-          <label for="configFilename">Save data config as:</label>
-          <input id="configFilename" value="data_config.json" />
-          <button id="saveDataConfigBtn">Save data config</button>
-        </div>
-
-        <h3 class="space-top">Filtering</h3>
-        <div class="grid">
-          <div>
-            <label for="filterColumnSelect">Categorical column</label>
-            <select id="filterColumnSelect"></select>
-          </div>
-          <div>
-            <label>Categories</label>
-            <div id="filterValuesBox" class="filter-values-box"></div>
-          </div>
-        </div>
-        <div class="row-inline">
-          <button id="loadFilterValuesBtn">Load categories</button>
-          <button id="applyFilterBtn">Apply filter</button>
-        </div>
-
-        <h4 class="space-top">Active filters</h4>
-        <div id="activeFiltersBox" class="selected-models-box">None</div>
-
-        <h3 class="space-top">Preprocessing</h3>
-        <div class="row-inline">
-          <label><input type="checkbox" id="mlParsingCheckbox"> ML-parsing</label>
-          <button id="applyPreprocessingBtn">Apply preprocessing</button>
-        </div>
-        <p class="hint">ML-parsing converts mostly numeric-looking columns to numeric and sets unparseable values to NaN.</p>
-
-        <div id="preprocessingStatusBox" class="status-box compact-status">
-          <div><strong>ML-parsing status:</strong> <span id="mlParsingStatusText">idle</span></div>
-          <div><strong>Column summary:</strong></div>
-          <div id="columnTypeSummaryText">-</div>
-        </div>
-
-        <h3 class="space-top">Feature engineering</h3>
-        <div id="featureBankBox" class="checkbox-row">
-          <label><input type="checkbox" value="mean"> mean</label>
-          <label><input type="checkbox" value="min"> min</label>
-          <label><input type="checkbox" value="max"> max</label>
-        </div>
-
-        <div class="row-inline">
-          <button id="computeFeaturesBtn">Compute features</button>
-        </div>
-
-        <h3 class="space-top">Train / test split</h3>
-        <div class="grid">
-          <div>
-            <label for="splitMode">Split mode</label>
-            <select id="splitMode">
-              <option value="random">random split</option>
-              <option value="time">time split</option>
-            </select>
-          </div>
-
-          <div>
-            <label for="testRatioRange">Test ratio: <span id="testRatioValue">0.20</span></label>
-            <input id="testRatioRange" type="range" min="0.05" max="0.50" step="0.05" value="0.20" />
+            <div class="row-inline space-top">
+              <label for="configFilename">Save data config as:</label>
+              <input id="configFilename" value="data_config.json" />
+              <button id="saveDataConfigBtn">Save data config</button>
+            </div>
           </div>
         </div>
 
-        <h3 class="space-top">Data preview</h3>
-        <p class="hint">Right-click a column header to set properties. Columns show structural role, type hint, and origin.</p>
-        <div id="tableWrap"></div>
+        <div class="collapsible-section">
+          <button class="section-toggle" type="button" data-target="sectionFiltering">
+            <span class="toggle-icon">▸</span>
+            <span>Filtering</span>
+          </button>
+          <div id="sectionFiltering" class="section-body hidden">
+            <div class="grid">
+              <div>
+                <label for="filterColumnSelect">Categorical column</label>
+                <select id="filterColumnSelect"></select>
+              </div>
+              <div>
+                <label>Categories</label>
+                <div id="filterValuesBox" class="filter-values-box"></div>
+              </div>
+            </div>
+            <div class="row-inline">
+              <button id="loadFilterValuesBtn">Load categories</button>
+              <button id="applyFilterBtn">Apply filter</button>
+            </div>
+
+            <h4 class="space-top">Active filters</h4>
+            <div id="activeFiltersBox" class="selected-models-box">None</div>
+          </div>
+        </div>
+
+        <div class="collapsible-section">
+          <button class="section-toggle" type="button" data-target="sectionPreprocessing">
+            <span class="toggle-icon">▸</span>
+            <span>Preprocessing</span>
+          </button>
+          <div id="sectionPreprocessing" class="section-body hidden">
+            <div class="row-inline">
+              <label><input type="checkbox" id="mlParsingCheckbox"> ML-parsing</label>
+              <button id="applyPreprocessingBtn">Apply preprocessing</button>
+            </div>
+            <p class="hint">ML-parsing converts mostly numeric-looking columns to numeric and sets unparseable values to NaN.</p>
+
+            <div id="preprocessingStatusBox" class="status-box compact-status">
+              <div><strong>ML-parsing status:</strong> <span id="mlParsingStatusText">idle</span></div>
+              <div><strong>Column summary:</strong></div>
+              <div id="columnTypeSummaryText">-</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="collapsible-section">
+          <button class="section-toggle" type="button" data-target="sectionFeatureEngineering">
+            <span class="toggle-icon">▸</span>
+            <span>Feature Engineering</span>
+          </button>
+          <div id="sectionFeatureEngineering" class="section-body hidden">
+            <div id="featureBankBox" class="checkbox-row">
+              <label><input type="checkbox" value="mean"> mean</label>
+              <label><input type="checkbox" value="min"> min</label>
+              <label><input type="checkbox" value="max"> max</label>
+            </div>
+
+            <div class="row-inline">
+              <button id="computeFeaturesBtn">Compute features</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="collapsible-section">
+          <button class="section-toggle" type="button" data-target="sectionSplit">
+            <span class="toggle-icon">▸</span>
+            <span>Train / Test Split</span>
+          </button>
+          <div id="sectionSplit" class="section-body hidden">
+            <div class="grid">
+              <div>
+                <label for="splitMode">Split mode</label>
+                <select id="splitMode">
+                  <option value="random">random split</option>
+                  <option value="time">time split</option>
+                </select>
+              </div>
+
+              <div>
+                <label for="testRatioRange">Test ratio: <span id="testRatioValue">0.20</span></label>
+                <input id="testRatioRange" type="range" min="0.05" max="0.50" step="0.05" value="0.20" />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="collapsible-section is-open">
+          <button class="section-toggle" type="button" data-target="sectionPreview">
+            <span class="toggle-icon">▾</span>
+            <span>Data preview</span>
+          </button>
+          <div id="sectionPreview" class="section-body">
+            <p class="hint">Right-click a column header to set properties. Columns show structural role, type hint, and origin.</p>
+            <div id="tableWrap"></div>
+          </div>
+        </div>
       </div>
     </section>
 

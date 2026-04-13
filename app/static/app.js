@@ -46,6 +46,22 @@ function initTabs() {
   });
 }
 
+function initCollapsibles() {
+  document.querySelectorAll(".section-toggle").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const targetId = btn.dataset.target;
+      const body = document.getElementById(targetId);
+      const section = btn.closest(".collapsible-section");
+      const icon = btn.querySelector(".toggle-icon");
+
+      const isHidden = body.classList.contains("hidden");
+      body.classList.toggle("hidden", !isHidden);
+      section.classList.toggle("is-open", isHidden);
+      icon.textContent = isHidden ? "▾" : "▸";
+    });
+  });
+}
+
 function setTrainingStatus(job) {
   document.getElementById("trainingStatus").textContent = job?.status || "idle";
   document.getElementById("currentTrainingModel").textContent = job?.current_model || "-";
@@ -747,6 +763,7 @@ document.getElementById("ctxClearType").addEventListener("click", async () => {
 document.addEventListener("click", hideContextMenu);
 window.addEventListener("load", () => {
   initTabs();
+  initCollapsibles();
   updateTestRatioLabel();
   refreshState();
 });
